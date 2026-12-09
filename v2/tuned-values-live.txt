@@ -1,0 +1,16 @@
+// live tuning record — 2026-07-11T17:40:51.166Z
+// values differing from Common.glsl defaults:
+#define GALAXY_BULGE_R_LON_DEG       0   // was 8 (bulge length)
+#define GALAXY_BULGE_OUTER_R         8   // was 3 (outer edge r)
+#define GALAXY_BULGE_TILT_DEG        0   // was -4 (bulge tilt)
+#define GALAXY_BULGE_BOXINESS        2   // was 2.6 (boxiness)
+#define GALAXY_THIN_H_CORE_DEG       7.5   // was 1.8 (ridge height @core)
+#define GALAXY_THIN_H_ANTI_DEG       9.8   // was 4 (ridge height @anti)
+#define GALAXY_DISK_HALF_LEN_DEG     107   // was 180 (band half-length)
+#define GALAXY_DISK_END_SOFT_DEG     34.5   // was 15 (end softness)
+#define GALAXY_THIN_ANTI_DIM         1.07   // was 0.93 (ridge anti dimming)
+#define GALAXY_MAX_ABS_LAT_DEG       90   // was 35 (glow ceiling lat)
+#define GALAXY_THICK_AMOUNT          0.18   // was 0.2 (halo amount)
+#define GALAXY_THICK_H_CORE_DEG      21.2   // was 8.7 (halo height @core)
+#define GALAXY_THICK_H_ANTI_DEG      15.3   // was 8.7 (halo height @anti)
+#define GALAXY_THICK_ANTI_DIM        0   // was 0.93 (halo anti dimming)

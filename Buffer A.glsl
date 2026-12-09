@@ -1,119 +1,55 @@
 // ============================================================================
-// BUFFER A
-// M0: scaffolding pass. Produces HDR radiance for sky background.
-// M3: Base Night Sky Background + Airglow
+// BUFFER A — sky background + airglow (P2). Outputs HDR radiance.
+// World-frame: fixed to the ground, does NOT rotate with the stars.
+// Ported from v2; colors re-expressed as level × luminance-normalized chroma
+// so the tuning panel's hue knobs never move brightness.
 // ============================================================================
 
-/*------------------------------------------
-                 Constants
---------------------------------------------*/
+#if GALAXY_PHASE >= 2
 
-
-/*------------------------------------------
-               Control Panel
---------------------------------------------*/
-
-#define TEST_BUFFER_A_WIRING 0
-#define TEST_SKY_COLOR       0  // 10+
-
-/*------------------------------------------
-                 Structures
---------------------------------------------*/
-
-struct AirGlow
+vec3 evalSkyBackground(vec3 dirWorld)
 {
-    float center;
-    float bandWidth;
-    
-    float mask;
-    vec3 color;
-};
+    vec3 zenith  = levelChroma(SKY_ZENITH_L,
+                               vec3(SKY_ZENITH_R, SKY_ZENITH_G, SKY_ZENITH_B));
+    vec3 horizon = levelChroma(SKY_HORIZON_L,
+                               vec3(SKY_HORIZON_R, SKY_HORIZON_G, SKY_HORIZON_B));
+    vec3 airglow = levelChroma(SKY_AIRGLOW_L,
+                               vec3(SKY_AIRGLOW_R, SKY_AIRGLOW_G, SKY_AIRGLOW_B));
 
-struct Atmosphere
-{
-    float altitude;
-    
-    vec3 skyColor;
-    
-    AirGlow airGlow;
-};
+    // altitude: 0 at horizon, 1 at zenith (clamped below the horizon)
+    float altitude = max(0.0, dot(dirWorld, AXIS_UP));
 
-/*------------------------------------------
-                 Functions
---------------------------------------------*/
+    // base floor: darkest overhead, hazier toward the horizon.
+    // pow exponent guarded: the panel never clamps values, the shader does —
+    // out-of-range drags must not reach pow(0, <=0) (undefined -> magenta).
+    float blend = pow(altitude, max(SKY_GRADIENT_POW, 1e-3));
+    vec3 sky = mix(horizon, zenith, blend);
 
-AirGlow initAirGlow(float altitude)
-{
-    AirGlow airglow;
-    
-    // A subtle bump in brightness slightly above the horizon.
-    // We want a peak at say, 10-15 degrees altitude.
-    airglow.center    = SKY_AIRGLOW_CENTER;
-    airglow.bandWidth = SKY_AIRGLOW_BAND_WIDTH;
-    
-    // Gaussian-ish shape: exp( - (x - center)^2 * width )
-    float airglowDist = altitude - airglow.center;
-    airglow.mask      = exp(-(airglowDist * airglowDist) * airglow.bandWidth);
-    
-    airglow.color     = SKY_AIRGLOW_COLOR * airglow.mask * SKY_AIRGLOW_INTENSITY;
-    
-    return airglow;
+    // airglow: a faint emission band peaking slightly above the horizon.
+    // tightness guarded >= 0: a negative drag would explode the gaussian.
+    float d = altitude - SKY_AIRGLOW_CENTER;
+    sky += airglow * exp(-(d * d) * max(SKY_AIRGLOW_TIGHTNESS, 0.0));
+
+    return sky;
 }
-
-Atmosphere initAtmosphere(Camera camera)
-{
-    Atmosphere atmosphere;
-    
-    // Calculate Altitude (0.0 at horizon, 1.0 at zenith)
-    // We clamp to 0.0 to avoid weird colors below the ground for now.
-    atmosphere.altitude = max(0.0, dot(camera.rayDirection, AXIS_UP));
-    
-    // 2. Base Gradient (Zenith to Horizon)
-    
-    // We use a power function to make the horizon haze drop off quickly,
-    // keeping the upper sky very dark.
-    // Interpolate: 0% altitude = Horizon Color, 100% altitude = Zenith Color
-    // We use sqrt(altitude) or similar to shape the gradient.
-    
-    // Note: This is "Atmosphere", so it stays fixed to the world (ground),
-    // it does NOT rotate with the stars (Celestial Sphere).
-    atmosphere.skyColor = mix(SKY_HORIZON_COLOR, SKY_ZENITH_COLOR, pow(atmosphere.altitude, 0.4)) * SKY_COLOR_INTENSITY;
-    
-    // Get airglow
-    atmosphere.airGlow = initAirGlow(atmosphere.altitude);
-    
-    return atmosphere;
-}
-
-vec3 getFinalSkyColor(Atmosphere atmosphere)
-{
-    return atmosphere.skyColor + atmosphere.airGlow.color;
-}
-
-/*------------------------------------------
-                    Main
---------------------------------------------*/
 
 void mainImage(out vec4 fragColor, in vec2 fragCoord)
 {
-#if TEST_BUFFER_A_WIRING
-    fragColor = toFrag(DIM_RED);
+#if SHOW_DEBUG && (DEBUG_MODE == DEBUG_MAP_MODE)
+    // Map mode is galactic-space; the world-frame sky is excluded from it.
+    fragColor = toFrag(BLACK);
     return;
 #endif
 
-    // 1. Initialize Camera to get the correct ray for this pixel
     Camera camera = initCamera(fragCoord, iResolution, iMouse);
-
-    // 3. Get the ray direction in World Space
-    Atmosphere atmosphere = initAtmosphere(camera);
-
-    // 4. Compute Sky Background (M3)
-    vec3 skyRadiance = getFinalSkyColor(atmosphere);
-    
-#if TEST_SKY_COLOR
-    skyRadiance *= float(TEST_SKY_COLOR);
-#endif
-
-    // 5. Output HDR
-    fragColor = toFrag(skyRadiance);
+    fragColor = toFrag(evalSkyBackground(camera.rayDirection));
 }
+
+#else // GALAXY_PHASE < 2: pre-foundation stub (black)
+
+void mainImage(out vec4 fragColor, in vec2 fragCoord)
+{
+    fragColor = vec4(0.0, 0.0, 0.0, 1.0);
+}
+
+#endif

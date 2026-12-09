@@ -1,0 +1,1898 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>MilkyWay Harness</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; background: #101216; color: #cfd6e0;
+    font: 13px/1.4 system-ui, sans-serif; }
+  /* app-style layout (2026-07-12, user request): topbar fixed, tuning
+     sliders in a full-height LEFT SIDEBAR next to the render, everything
+     else scrolling in its own right column */
+  body { height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+  #topbar { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center;
+    padding: 6px 10px; background: #191d24; border-bottom: 1px solid #2a3040;
+    flex: none; z-index: 5; }
+  #content { flex: 1 1 auto; display: flex; align-items: stretch; min-height: 0; }
+  #right { flex: 1 1 auto; min-width: 0; overflow: auto;
+    display: flex; flex-direction: column; }
+  /* graphs dock as a RIGHT sidebar (2026-07-12, user request). direction:rtl
+     flips the resize handle to the bottom-LEFT corner so a right-docked
+     panel resizes naturally; children flip back to ltr. */
+  #graphsPane { flex-direction: column; gap: 10px; padding: 8px 10px 20px;
+    background: #111419; border-left: 1px solid #2a3040; flex: none;
+    width: 470px; min-width: 240px; resize: horizontal; overflow: auto;
+    direction: rtl; }
+  #graphsPane > * { direction: ltr; }
+  #topbar .group { display: flex; gap: 4px; align-items: center; white-space: nowrap; }
+  #topbar label { color: #8a93a5; }
+  input[type=number], input[type=text], select {
+    background: #10131a; color: #dde3ee; border: 1px solid #313a4d;
+    border-radius: 3px; padding: 2px 5px; width: 70px; }
+  input[type=text] { width: 200px; }
+  button { background: #26304a; color: #dde3ee; border: 1px solid #3b4a6b;
+    border-radius: 3px; padding: 2px 9px; cursor: pointer; }
+  button:hover { background: #314063; }
+  #banner { display: none; background: #7c1d1d; color: #fff; padding: 8px 12px;
+    font-weight: 600; }
+  #main { display: flex; flex-wrap: wrap; gap: 10px; padding: 10px; }
+  .pane { display: flex; flex-direction: column; gap: 4px; }
+  .pane .title { color: #8a93a5; font-size: 12px; }
+  canvas { background: #000; max-width: 46vw; height: auto; border: 1px solid #2a3040; }
+  /* Overlay alignment contract: #refOverlay stretches to #renderWrap, so the
+     render canvas must fill that wrapper EXACTLY. The wrapper carries the
+     size clamp (definite units all the way down); the canvas is width:100%
+     display:block inside it. A percentage max-width on the canvas itself
+     desyncs the two (intrinsic sizing ignores percentages) — that printed a
+     mis-scaled overlay after the sidebar rework. */
+  #renderWrap { max-width: 46vw; border: 1px solid #2a3040; }
+  #renderWrap canvas { display: block; width: 100%; height: auto; max-width: none; border: none; }
+  #graphsPane canvas { max-width: 100%; }
+  #log { margin: 0 10px 10px; padding: 8px; background: #0b0d11; border: 1px solid #232936;
+    height: 170px; flex: none; overflow-y: auto; font: 11px/1.5 Consolas, monospace; color: #9fb0c8;
+    white-space: pre-wrap; }
+  #hud { color: #7dd87d; font-weight: 600; min-width: 110px; }
+</style>
+</head>
+<body>
+<div id="banner"></div>
+<div id="topbar">
+  <div class="group"><span id="hud">-- ms</span></div>
+  <div class="group"><label>src</label><select id="srcSel">
+    <option value=".">root</option><option value="v2">v2</option><option value="v1">v1</option><option value="test">test</option>
+  </select></div>
+  <div class="group"><label title="checked: the whole sky flattened into the galactic panorama — same layout as the reference images, so overlays/graphs line up. Shows GALAXY layers only (black until P4 lights them; the ground-fixed sky is deliberately excluded). unchecked: the normal on-the-ground perspective view."><input type="checkbox" id="mapChk"> panorama</label></div>
+  <div class="group"><label title="Debug views. 'off'/'view ray' are PERSPECTIVE modes — picking one switches panorama OFF and reloads in perspective. The 'P6 dust' entries are PANORAMA views (they drive the P6 dust-debug slider live — instant, no reload; picking one switches panorama ON). 'from file' = no debug.">debug</label><select id="dbgSel">
+    <option value="file">from file</option>
+    <option value="0">off</option>
+    <option value="1">view ray</option>
+    <option value="p6:5">P6 1 · envelope</option>
+    <option value="p6:6">P6 2 · void ovals</option>
+    <option value="p6:7">P6 3 · density ovals</option>
+    <option value="p6:10">P6 4 · density from noise</option>
+    <option value="p6:4">P6 5 · dust body (blend × masks)</option>
+    <option value="p6:9">P6 6 · carve noise (texture)</option>
+    <option value="p6:8">P6 7 · small dark features</option>
+    <option value="p6:2">P6 result · dust on white</option>
+    <option value="p6:3">P6 result · removed light in red</option>
+    <option value="p6:1">P6 result · depth heatmap</option>
+  </select></div>
+  <div class="group"><label>phase</label><select id="phaseSel">
+    <option value="file">from file (all)</option>
+  </select></div>
+  <div class="group" id="layersGroup" style="display:none"><label title="independent show/hide per content phase (P4+): look at one layer at a time, in either view. P2 (sky + display transform) is the lens everything is seen through — always on. Unlike the phase dropdown (which rewinds the build cumulatively), these hide single layers.">layers</label><span id="layersRow" style="display:flex; gap:8px"></span></div>
+  <div class="group"><label>size</label><select id="sizeSel">
+    <option value="960x540" selected>960×540</option>
+    <option value="1280x720">1280×720</option>
+    <option value="1920x1080">1920×1080</option>
+    <option value="2000x1000">2000×1000 (map 2:1)</option>
+  </select></div>
+  <div class="group"><button id="playBtn">pause</button>
+    <label>iTime</label><input type="number" id="timeIn" value="10" step="0.5">
+    <button id="fixedBtn">render fixed</button></div>
+  <div class="group"><label>iMouse</label>
+    <input type="number" id="mx" value="0" step="1" style="width:55px">
+    <input type="number" id="my" value="0" step="1" style="width:55px">
+    <input type="number" id="mz" value="0" step="1" style="width:55px">
+    <input type="number" id="mw" value="0" step="1" style="width:55px">
+    <label title="use the four fields above instead of live mouse drag"><input type="checkbox" id="mManual" checked> manual</label></div>
+  <div class="group"><label>buffers</label>
+    <label><input type="checkbox" id="enA" checked>A</label>
+    <label><input type="checkbox" id="enB" checked>B</label>
+    <label><input type="checkbox" id="enC" checked>C</label>
+    <label><input type="checkbox" id="enD" checked>D</label></div>
+  <div class="group"><label>capture</label>
+    <input type="text" id="capName" value="frame" style="width:120px">
+    <button id="capBtn">frame</button>
+    <button id="capFullBtn">full 1:1</button>
+    <label>crop</label>
+    <input type="number" id="cx" value="0" style="width:52px">
+    <input type="number" id="cy" value="0" style="width:52px">
+    <input type="number" id="cw" value="256" style="width:52px">
+    <input type="number" id="ch" value="256" style="width:52px">
+    <button id="capCropBtn">crop 1:1</button></div>
+  <div class="group"><label>ref</label>
+    <select id="refSel" style="max-width:240px"><option value="">— pick reference —</option></select>
+    <label>view</label><select id="refViewSel">
+      <option value="off">render only</option>
+      <option value="overlay">overlay ref</option>
+      <option value="blink">blink ref</option>
+      <option value="split">split ref</option>
+      <option value="side">ref beside</option>
+      <option value="diff">residual heatmap</option>
+    </select>
+    <label>α / split</label><input type="range" id="ovlAlpha" min="0" max="1" step="0.05" value="0.5" style="width:80px">
+    <button id="capCmpBtn">capture compare</button></div>
+  <div class="group"><label><input type="checkbox" id="profChk"> profiles</label>
+    <label>ctr ℓ,b</label>
+    <input type="number" id="profLon" value="0" step="0.5" style="width:52px">
+    <input type="number" id="profLat" value="0" step="0.5" style="width:52px">
+    <label>±ℓ</label><input type="number" id="profRangeL" value="60" step="5" style="width:48px">
+    <label>±b</label><input type="number" id="profRangeB" value="25" step="1" style="width:44px">
+    <label>strip°</label><input type="number" id="profStrip" value="1" step="0.5" style="width:44px">
+    <label><input type="checkbox" id="profNorm" checked> norm</label>
+    <label><input type="checkbox" id="profLog"> log y</label>
+    <button id="profCapBtn">capture</button></div>
+  <div class="group"><button id="measureBtn">measure 1080p</button></div>
+  <div class="group"><label><input type="checkbox" id="tuneChk" checked> tuning panel</label>
+    <label><input type="checkbox" id="graphsChk" checked> graphs</label>
+    <button id="tuneExportBtn" title="write current values to harness/tuned-values.txt + log">export values</button>
+    <button id="tuneScratchBtn" title="build-up baseline: object sizes at 0 (each section's birth knob), brightnesses visible, masks open — then tune the sections top to bottom">from scratch</button>
+    <button id="tuneResetBtn" title="restore Common.glsl file defaults (the pasted-shader look)">reset all</button></div>
+</div>
+<div id="content">
+<div id="tunePanel" style="display:flex; flex-direction:column; gap:10px; padding:8px 10px 20px;
+  background:#14171d; border-right:1px solid #2a3040; font-size:12px; flex:none;
+  width:345px; min-width:230px; resize:horizontal; overflow:auto;"></div>
+<div id="right">
+<div id="main">
+  <div class="pane"><span class="title">render</span>
+    <div id="renderWrap" style="position:relative; display:inline-block;">
+      <canvas id="glc"></canvas>
+      <img id="refOverlay" style="position:absolute; inset:0; width:100%; height:100%;
+        display:none; pointer-events:none; opacity:0.5;" alt="">
+    </div></div>
+  <div class="pane" id="sidePane" style="display:none"><span class="title">reference (full image)</span><img id="refSide" style="max-width:46vw; border:1px solid #2a3040" alt=""></div>
+  <div class="pane" id="diffPane" style="display:none"><span class="title">difference |render − reference| (dark = match, red/yellow = off)</span><canvas id="diffBeside" width="8" height="8" style="max-width:46vw; border:1px solid #2a3040"></canvas></div>
+  <div class="pane" id="profPane" style="display:none"><span class="title">light profiles through (ℓc, bc) — <span style="color:#4fd8eb">render</span> vs <span style="color:#ffab40">reference</span></span>
+    <canvas id="profCanvas" width="1240" height="330" style="max-width:100%; background:#0b0d11"></canvas></div>
+  <canvas id="cmp" width="8" height="8" style="display:none"></canvas>
+</div>
+<pre id="log"></pre>
+</div><!-- /right -->
+<div id="graphsPane" style="display:none"></div>
+</div><!-- /content -->
+
+<script>
+'use strict';
+// ---------------------------------------------------------------- utilities
+const $ = id => document.getElementById(id);
+const logEl = $('log');
+function log(msg) {
+  const line = `[${new Date().toISOString().substr(11, 8)}] ${msg}`;
+  logEl.textContent += line + '\n';
+  logEl.scrollTop = logEl.scrollHeight;
+  console.log('[harness] ' + msg);
+}
+function fail(msg) {
+  const b = $('banner');
+  b.style.display = 'block';
+  b.textContent = 'HARNESS FAILURE: ' + msg;
+  log('FAILURE: ' + msg);
+  console.error('[harness] ' + msg);
+}
+
+// ---------------------------------------------------------------- config
+const qs = new URLSearchParams(location.search);
+const SRC = qs.get('src') || '.';
+// (SRC needed before DBG default below)
+// Default view for the root shader is the PANORAMA (internally debug mode 3 =
+// map mode): the whole sky flattened, same projection as the reference
+// panoramas, so overlays line up pixel-perfect. The topbar "panorama"
+// checkbox toggles it; unchecked = the perspective camera (debug dropdown
+// then applies).
+const DBG = qs.get('dbg') || (SRC === '.' ? '3' : 'file');
+let PHASE = qs.get('phase') || 'file'; // 'file' = respect Common.glsl's GALAXY_PHASE
+                                       // (sanitized against loaded phases in loadPhaseFiles)
+// Disabled content-phase layers (?off=4,6): each injects PHASE_ENABLE_<id> 0.
+const PHASE_OFF = new Set((qs.get('off') || '').split(',')
+  .map(s => parseInt(s, 10)).filter(isFinite));
+// ?norec=1 — this tab never writes tuned-values-live.txt (Claude's
+// instrumented tab uses it so automated probes can't clobber the USER's
+// live tuning record, which their tab rewrites on boot + on every change)
+const NOREC = qs.get('norec') === '1';
+$('srcSel').value = SRC;
+$('mapChk').checked = (DBG === '3');
+if (DBG !== '3') $('dbgSel').value = DBG;
+// dbgSel stays ENABLED in panorama: its modes are perspective-view tools,
+// so picking one flips panorama off (see onchange) instead of the old
+// hard-disable, which read as a dead control (P6 user feedback)
+// phaseSel options are dynamic (from harness/phases/*.js) — value set in populatePhaseSel()
+function navTo() {
+  // the dust entries are live panorama views, not compile-time modes — they
+  // must never reach the URL (parseInt would inject DEBUG_MODE NaN)
+  const sel = $('dbgSel').value;
+  const dbg = $('mapChk').checked ? '3'
+            : (sel.indexOf('p6:') === 0) ? 'file' : sel;
+  const off = [...document.querySelectorAll('#layersRow input')]
+    .filter(c => !c.checked).map(c => c.dataset.id).join(',');
+  location.search = '?src=' + encodeURIComponent($('srcSel').value)
+                  + '&dbg=' + encodeURIComponent(dbg)
+                  + '&phase=' + encodeURIComponent($('phaseSel').value)
+                  + (off ? '&off=' + encodeURIComponent(off) : '')
+                  // norec (Claude's tab isolation) must survive toggles, or
+                  // the tab silently starts writing tuned-values-live.txt.
+                  // Strict '1' to match the NOREC reader — any other value
+                  // means a recording tab and must stay one.
+                  + (qs.get('norec') === '1' ? '&norec=1' : '');
+}
+$('srcSel').onchange = navTo;
+$('dbgSel').onchange = () => {
+  const v = $('dbgSel').value;
+  if (v.indexOf('p6:') === 0) {
+    // P6 debug views: PANORAMA views driven by the hidden P6_SHOW_TAU
+    // uniform — instant, no reload when already in panorama; otherwise
+    // hop into panorama first (values survive the reload)
+    if (window.harness) window.harness.setTune('P6_SHOW_TAU', +v.slice(3));
+    if (!$('mapChk').checked) { $('mapChk').checked = true; navTo(); }
+    return;
+  }
+  // leaving the dust views: put the live switch back to normal render
+  if (window.harness) window.harness.setTune('P6_SHOW_TAU', 0);
+  // 'from file' and 'off' both mean NO debug — a valid state in either
+  // view, so stay where the user is (P6 feedback: leaving panorama here
+  // is wrong). Only real debug renders (view ray) force perspective.
+  if ((v === 'file' || v === '0') && $('mapChk').checked) return;
+  $('mapChk').checked = false;
+  navTo();
+};
+$('mapChk').onchange = navTo;
+$('phaseSel').onchange = navTo;
+// ---- per-phase live tuning: sliders + graphs ----
+// Definitions live in harness/phases/*.js — ONE FILE PER DEVELOPMENT PHASE,
+// owned by that phase's chat. Each file calls registerPhase({...}); the full
+// schema is documented in harness/phases/README.md. Files load in filename
+// order; slider order inside a phase = declaration order = the DEVELOPMENTAL
+// tuning order (birth knobs first, nothing depends on a later slider).
+// scratch = the from-scratch baseline: sizes 0 (raising one births the
+// object), brightnesses visible (multiplicative — 0 would block everything
+// downstream), masks/windows fully open.
+const PHASES = [];                     // registered phase definitions, sorted by id
+const TUNE_REGISTRY = [];              // flattened sliders (filled by loadPhaseFiles)
+window.registerPhase = def => {
+  if (!def || typeof def.id !== 'number' || !def.title) {
+    fail('registerPhase: definition needs at least {id:number, title}'); return;
+  }
+  def.sliders = def.sliders || [];
+  def.graphs = def.graphs || [];
+  PHASES.push(def);
+};
+async function loadPhaseFiles() {
+  let names = [];
+  try { names = await fetch('/phases').then(r => r.json()); }
+  catch (e) { log('phase list unavailable: ' + e); return; }
+  for (const n of names) {
+    const before = PHASES.length;
+    await new Promise(res => {
+      const s = document.createElement('script');
+      s.src = '/harness/phases/' + encodeURIComponent(n);
+      s.onload = res;
+      s.onerror = () => { fail('phase file failed to load: ' + n); res(); };
+      document.head.appendChild(s);
+    });
+    // a script with a syntax error still fires 'load' — only registration
+    // proves the file actually ran
+    if (PHASES.length === before)
+      fail(`phase file ${n} loaded but registered nothing — syntax error? (check the browser console)`);
+  }
+  PHASES.sort((a, b) => a.id - b.id);
+  // sanitize the ?phase= param NOW so every consumer (shader define, panel
+  // filter, graphs, dropdown) agrees; stale bookmarks fall back to 'file'
+  if (PHASE !== 'file') {
+    const pid = parseInt(PHASE, 10);
+    if (!isFinite(pid) || !PHASES.some(p => p.id === pid)) {
+      log(`?phase=${PHASE} is not a loaded phase — falling back to "from file (all)"`);
+      PHASE = 'file';
+    }
+  }
+  const seen = {};
+  for (const ph of PHASES) {
+    for (const t of ph.sliders) {
+      if (seen[t.name] !== undefined)
+        fail(`slider "${t.name}" defined in phase ${ph.id} AND phase ${seen[t.name]}`);
+      seen[t.name] = ph.id;
+      t.phase = ph.id;
+      TUNE_REGISTRY.push(t);
+    }
+  }
+  log(`phases: [${PHASES.map(p => p.id).join(', ')}] — ${TUNE_REGISTRY.length} sliders` +
+      (PHASES.length ? '' : ' (none yet — add harness/phases/*.js)'));
+}
+function populatePhaseSel() {
+  const sel = $('phaseSel');
+  for (const ph of PHASES) {
+    const o = document.createElement('option');
+    o.value = String(ph.id);
+    o.textContent = ph.title;
+    sel.appendChild(o);
+  }
+  if ([...sel.options].some(o => o.value === PHASE)) sel.value = PHASE;
+}
+// Layer toggles: one checkbox per CONTENT phase (id > 2). P2 is the
+// lens/floor every layer is judged through — pinned on, no checkbox.
+// Independent of the phase dropdown's cumulative rewind: unchecking hides
+// exactly one phase's layer via an injected PHASE_ENABLE_<id> 0 (phase code
+// gates with `#if GALAXY_PHASE >= N && PHASE_ENABLE_N`, see phases/README).
+function populateLayerRow() {
+  const content = PHASES.filter(p => p.id > 2);
+  if (!content.length) return;              // row appears from P4 onward
+  $('layersGroup').style.display = '';
+  const row = $('layersRow');
+  for (const ph of content) {
+    const lab = document.createElement('label');
+    lab.title = (ph.blurb ? ph.blurb + ' — ' : '') + 'uncheck to hide this layer (both views)';
+    const c = document.createElement('input');
+    c.type = 'checkbox';
+    c.dataset.id = String(ph.id);
+    c.checked = !PHASE_OFF.has(ph.id);
+    c.onchange = navTo;
+    lab.appendChild(c);
+    lab.appendChild(document.createTextNode(' P' + ph.id));
+    row.appendChild(lab);
+  }
+}
+const TUNING_ACTIVE = (SRC === '.');   // root only: v1/v2/test lack the guards
+const TUNE_VALUES = {};                // live values (uniforms each frame)
+const TUNE_DEFAULTS = {};              // parsed from Common.glsl at load
+// effective phase for panel filtering + shader gating; 'file' = everything
+const effPhase = () => (PHASE === 'file') ? Infinity : parseInt(PHASE, 10);
+// the phase whose graphs are shown = the selected one ('file' = the last)
+function currentPhaseDef() {
+  if (!PHASES.length) return null;
+  if (PHASE === 'file') return PHASES[PHASES.length - 1];
+  return PHASES.find(p => p.id === parseInt(PHASE, 10)) || PHASES[PHASES.length - 1];
+}
+
+// Injected BEFORE Common (whose defaults are #ifndef-guarded): debug/phase
+// literals + the tuning uniforms. Root-only — v1/v2's own #defines would
+// collide. Must run AFTER loadPhaseFiles() (it walks TUNE_REGISTRY).
+function debugOverride() {
+  if (!TUNING_ACTIVE) return '';
+  const pid = parseInt(PHASE, 10);
+  // non-numeric dbg (file, or a hand-typed dustW/dustR URL) = no override
+  return ((DBG === 'file' || !isFinite(parseInt(DBG, 10))) ? '' : `\n#define DEBUG_MODE ${parseInt(DBG, 10)}\n`) +
+    ((PHASE === 'file' || !isFinite(pid)) ? '' : `\n#define GALAXY_PHASE ${pid}\n`) +
+    // layer toggles: content phases only (id > 2); paste default is 1 via
+    // each phase's own #ifndef guard in Common
+    PHASES.filter(p => p.id > 2)
+      .map(p => `\n#define PHASE_ENABLE_${p.id} ${PHASE_OFF.has(p.id) ? 0 : 1}`)
+      .join('') + '\n' +
+    // HARNESS_TUNING suppresses the shader's #ifndef-guarded defaults; define
+    // it ONLY when the registry actually supplies the uniform replacements,
+    // else every guarded constant becomes an undeclared identifier
+    (TUNE_REGISTRY.length ? '\n#define HARNESS_TUNING 1\n' +
+      TUNE_REGISTRY.map(t => `uniform float uT_${t.name};\n#define ${t.name} uT_${t.name}`).join('\n') + '\n'
+      : '');
+}
+
+// Shadertoy channel wiring (v1 convention):
+// Buffer D reads A,B,C on ch0..2; Image reads A,B,C,D on ch0..3.
+const PASSES = [
+  { name: 'Buffer A', file: 'Buffer A.glsl', ch: [null, null, null, null] },
+  { name: 'Buffer B', file: 'Buffer B.glsl', ch: [null, null, null, null] },
+  { name: 'Buffer C', file: 'Buffer C.glsl', ch: [null, null, null, null] },
+  { name: 'Buffer D', file: 'Buffer D.glsl', ch: ['Buffer A', 'Buffer B', 'Buffer C', null] },
+  { name: 'Image',    file: 'Image.glsl',    ch: ['Buffer A', 'Buffer B', 'Buffer C', 'Buffer D'] },
+];
+
+// Shadertoy-equivalent preamble (GLSL ES 3.00). Tab files must not contain #version.
+const PREAMBLE = `#version 300 es
+precision highp float;
+precision highp int;
+uniform vec3  iResolution;
+uniform float iTime;
+uniform float iTimeDelta;
+uniform float iFrameRate;
+uniform int   iFrame;
+uniform vec4  iMouse;
+uniform vec4  iDate;
+uniform float iSampleRate;
+uniform float iChannelTime[4];
+uniform vec3  iChannelResolution[4];
+uniform sampler2D iChannel0;
+uniform sampler2D iChannel1;
+uniform sampler2D iChannel2;
+uniform sampler2D iChannel3;
+`;
+const EPILOGUE = `
+out vec4 _harnessOutColor;
+void main() {
+  vec4 c = vec4(0.0);
+  mainImage(c, gl_FragCoord.xy);
+  _harnessOutColor = c;
+}`;
+
+// Built-in orientation/self-test source set (P0 gate step 1).
+// Shadertoy convention: fragCoord origin is BOTTOM-LEFT.
+const TEST_TAB_BLACK = 'void mainImage(out vec4 c, in vec2 f) { c = vec4(0.0); }';
+const TEST_SOURCES = {
+  common: '',
+  tabs: {
+    'Buffer A.glsl': TEST_TAB_BLACK, 'Buffer B.glsl': TEST_TAB_BLACK,
+    'Buffer C.glsl': TEST_TAB_BLACK, 'Buffer D.glsl': TEST_TAB_BLACK,
+    'Image.glsl': `void mainImage(out vec4 c, in vec2 f) {
+      vec2 uv = f / iResolution.xy;
+      vec3 col = vec3(0.13);
+      if (abs(uv.y - uv.x) < 0.004) col = vec3(1.0);                 // white BL->TR diagonal
+      if (uv.x < 0.25 && uv.y < 0.25) col = vec3(1.0, 0.0, 0.0);     // RED corner BOTTOM-LEFT
+      if (distance(uv * iResolution.xy, iResolution.xy * 0.9) < iResolution.y * 0.06)
+        col = vec3(0.1, 0.45, 1.0);                                  // BLUE disc TOP-RIGHT
+      if (uv.y > 0.46 && uv.y < 0.54 && uv.x > 0.04 && uv.x < 0.42)
+        col = vec3(0.0, 0.9, 0.2);                                   // GREEN bar LEFT-MIDDLE
+      c = vec4(col, 1.0);
+    }`,
+  },
+};
+
+// ---------------------------------------------------------------- GL init
+const canvas = $('glc');
+const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, preserveDrawingBuffer: false });
+if (!gl) fail('WebGL2 unavailable');
+// Both extensions are required and are SEPARATE: render-to-float vs linear-sample-float.
+const extCBF = gl.getExtension('EXT_color_buffer_float');
+const extTFL = gl.getExtension('OES_texture_float_linear');
+if (!extCBF) fail('EXT_color_buffer_float missing — cannot render to RGBA32F buffers');
+if (!extTFL) fail('OES_texture_float_linear missing — float buffers cannot be linearly sampled (bloom taps would break)');
+const dbgInfo = gl.getExtension('WEBGL_debug_renderer_info');
+const GPU = dbgInfo ? gl.getParameter(dbgInfo.UNMASKED_RENDERER_WEBGL) : 'unknown GPU';
+log('GPU: ' + GPU);
+
+const VS = `#version 300 es
+void main() {
+  vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}`;
+
+function compile(type, src, label) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+    const info = gl.getShaderInfoLog(s);
+    fail(`compile ${label}: ${info}`);
+    return null;
+  }
+  return s;
+}
+
+// Shadertoy-pinned sampler state for buffer targets: LINEAR, CLAMP, no mips, RGBA32F.
+function makeTex(w, h) {
+  const t = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, w, h, 0, gl.RGBA, gl.FLOAT, null);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return t;
+}
+const blackTex = makeTex(1, 1);
+
+// ---------------------------------------------------------------- state
+const state = {
+  playing: true, t: 0, frame: 0, lastNow: 0, emaMs: 0,
+  mouse: [0, 0, 0, 0], measuring: false, blinkA: true,
+  refImg: null, diffCanvas: null,
+};
+const programs = {};   // passName -> {prog, loc}
+const targets = {};    // passName -> {tex, fbo}
+let commonLines = 0;
+const preambleLines = PREAMBLE.split('\n').length;
+
+function allocTargets() {
+  for (const p of PASSES) {
+    if (p.name === 'Image') continue;
+    if (targets[p.name]) { gl.deleteTexture(targets[p.name].tex); gl.deleteFramebuffer(targets[p.name].fbo); }
+    const tex = makeTex(canvas.width, canvas.height);
+    const fbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE)
+      fail('framebuffer incomplete for ' + p.name);
+    targets[p.name] = { tex, fbo };
+  }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+}
+
+function setSize(w, h) {
+  canvas.width = w; canvas.height = h;
+  allocTargets();
+  log(`canvas ${w}x${h}`);
+}
+
+// ---------------------------------------------------------------- shader loading
+async function fetchSources() {
+  if (SRC === 'test') return TEST_SOURCES;
+  const dir = SRC === '.' ? '' : SRC + '/';
+  const get = async f => {
+    const r = await fetch('/' + dir + encodeURIComponent(f));
+    if (!r.ok) throw new Error(`${dir}${f}: HTTP ${r.status}`);
+    return r.text();
+  };
+  const out = { common: '', tabs: {} };
+  try {
+    out.common = await get('Common.glsl');
+    for (const p of PASSES) out.tabs[p.file] = await get(p.file);
+  } catch (e) {
+    if (SRC === '.') {
+      log('root tab files not found (expected before P2) — falling back to ?src=v1');
+      location.search = '?src=v1';
+      return null;
+    }
+    throw e;
+  }
+  return out;
+}
+
+function buildPrograms(sources) {
+  commonLines = sources.common.split('\n').length;
+  const vs = compile(gl.VERTEX_SHADER, VS, 'vertex');
+  const ovr = debugOverride();
+  const ovrLines = ovr ? ovr.split('\n').length - 1 : 0;   // injected between preamble and Common
+  let allOk = true;
+  for (const p of PASSES) {
+    const full = PREAMBLE + ovr + sources.common + '\n' + sources.tabs[p.file] + EPILOGUE;
+    const fs = compile(gl.FRAGMENT_SHADER, full, p.name +
+      ` (tab-local line = reported line - ${preambleLines + ovrLines + commonLines})`);
+    if (!fs) { allOk = false; continue; }
+    const prog = gl.createProgram();
+    gl.attachShader(prog, vs); gl.attachShader(prog, fs);
+    gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+      fail(`link ${p.name}: ${gl.getProgramInfoLog(prog)}`); allOk = false; continue;
+    }
+    const loc = {};
+    for (const u of ['iResolution', 'iTime', 'iTimeDelta', 'iFrame', 'iMouse',
+                     'iChannel0', 'iChannel1', 'iChannel2', 'iChannel3'])
+      loc[u] = gl.getUniformLocation(prog, u);
+    const tuneLoc = {};
+    if (TUNING_ACTIVE)
+      for (const t of TUNE_REGISTRY) tuneLoc[t.name] = gl.getUniformLocation(prog, 'uT_' + t.name);
+    programs[p.name] = { prog, loc, tuneLoc };
+    log(`compile ${p.name}: OK`);
+  }
+  return allOk;
+}
+
+// ---------------------------------------------------------------- rendering
+function enabled(name) {
+  return { 'Buffer A': $('enA'), 'Buffer B': $('enB'), 'Buffer C': $('enC'), 'Buffer D': $('enD') }[name].checked;
+}
+function currentMouse() {
+  if ($('mManual').checked)
+    return [+$('mx').value, +$('my').value, +$('mz').value, +$('mw').value];
+  return state.mouse;
+}
+
+function renderPipeline(t, frame, mouse) {
+  for (const p of PASSES) {
+    const isBuffer = p.name !== 'Image';
+    if (isBuffer && !enabled(p.name)) continue;
+    const P = programs[p.name];
+    if (!P) continue;
+    gl.useProgram(P.prog);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, isBuffer ? targets[p.name].fbo : null);
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    if (P.loc.iResolution) gl.uniform3f(P.loc.iResolution, canvas.width, canvas.height, 1.0);
+    if (P.loc.iTime) gl.uniform1f(P.loc.iTime, t);
+    if (P.loc.iTimeDelta) gl.uniform1f(P.loc.iTimeDelta, 1 / 60);
+    if (P.loc.iFrame) gl.uniform1i(P.loc.iFrame, frame);
+    if (P.loc.iMouse) gl.uniform4f(P.loc.iMouse, mouse[0], mouse[1], mouse[2], mouse[3]);
+    for (let i = 0; i < 4; i++) {
+      const src = p.ch[i];
+      gl.activeTexture(gl.TEXTURE0 + i);
+      gl.bindTexture(gl.TEXTURE_2D, (src && enabled(src)) ? targets[src].tex : blackTex);
+      if (P.loc['iChannel' + i]) gl.uniform1i(P.loc['iChannel' + i], i);
+    }
+    if (TUNING_ACTIVE)
+      for (const t of TUNE_REGISTRY) {
+        const tl = P.tuneLoc[t.name];
+        if (tl) gl.uniform1f(tl, TUNE_VALUES[t.name]);
+      }
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+}
+
+function renderFixed(t, mouse) {
+  t = (t === undefined) ? +$('timeIn').value : t;
+  mouse = mouse || currentMouse();
+  renderPipeline(t, 0, mouse);
+}
+
+function loop(now) {
+  requestAnimationFrame(loop);
+  if (state.measuring) return;
+  if (!state.playing) return;
+  const dt = state.lastNow ? (now - state.lastNow) : 16.7;
+  state.lastNow = now;
+  state.emaMs = state.emaMs ? state.emaMs * 0.95 + dt * 0.05 : dt;
+  $('hud').textContent = state.emaMs.toFixed(2) + ' ms';
+  state.t += dt / 1000;
+  state.frame++;
+  renderPipeline(state.t, state.frame, currentMouse());
+}
+
+// ---------------------------------------------------------------- mouse (Shadertoy convention)
+// origin bottom-left, pixels. While pressed: xy=current, zw=+clickPos. After release: z,w negated.
+let mouseDown = false;
+function canvasPx(e) {
+  const r = canvas.getBoundingClientRect();
+  return [(e.clientX - r.left) * canvas.width / r.width,
+          canvas.height - (e.clientY - r.top) * canvas.height / r.height];
+}
+canvas.addEventListener('mousedown', e => {
+  mouseDown = true;
+  const [x, y] = canvasPx(e);
+  state.mouse = [x, y, x, y];
+  syncMouseUI();
+});
+canvas.addEventListener('mousemove', e => {
+  if (!mouseDown) return;
+  const [x, y] = canvasPx(e);
+  state.mouse[0] = x; state.mouse[1] = y;
+  syncMouseUI();
+});
+window.addEventListener('mouseup', () => {
+  if (!mouseDown) return;
+  mouseDown = false;
+  state.mouse[2] = -Math.abs(state.mouse[2]);
+  state.mouse[3] = -Math.abs(state.mouse[3]);
+  syncMouseUI();
+});
+function syncMouseUI() {
+  if ($('mManual').checked) return; // manual mode: fields are authoritative
+  $('mx').value = state.mouse[0].toFixed(0); $('my').value = state.mouse[1].toFixed(0);
+  $('mz').value = state.mouse[2].toFixed(0); $('mw').value = state.mouse[3].toFixed(0);
+}
+
+// ---------------------------------------------------------------- capture
+async function post(name, srcCanvas) {
+  const r = await fetch('/save', { method: 'POST', body: JSON.stringify({ name, dataURL: srcCanvas.toDataURL('image/png') }) });
+  const j = await r.json();
+  log(j.ok ? `saved ${j.path}` : `save FAILED: ${j.error}`);
+  return j;
+}
+// drawImage from the WebGL canvas must happen synchronously after a render
+// (preserveDrawingBuffer is false) — every capture re-renders first.
+function grabFrame(maxW) {
+  renderFixed();
+  const scale = maxW ? Math.min(1, maxW / canvas.width) : 1;
+  const c = document.createElement('canvas');
+  c.width = Math.round(canvas.width * scale); c.height = Math.round(canvas.height * scale);
+  c.getContext('2d').drawImage(canvas, 0, 0, c.width, c.height);
+  return c;
+}
+function grabCrop(x, y, w, h) { // x,y top-left of the IMAGE (viewer orientation), 1:1 pixels
+  renderFixed();
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  c.getContext('2d').drawImage(canvas, x, y, w, h, 0, 0, w, h);
+  return c;
+}
+
+// ---------------------------------------------------------------- compare
+const cmp = $('cmp');
+const cctx = cmp.getContext('2d');
+function fitRect(iw, ih, w, h) { // aspect-fit src (iw,ih) into dst (w,h)
+  const s = Math.min(w / iw, h / ih);
+  const dw = iw * s, dh = ih * s;
+  return [(w - dw) / 2, (h - dh) / 2, dw, dh];
+}
+function drawRefInto(ctx, x, y, w, h) {
+  ctx.fillStyle = '#000'; ctx.fillRect(x, y, w, h);
+  const [ox, oy, dw, dh] = fitRect(state.refImg.width, state.refImg.height, w, h);
+  ctx.drawImage(state.refImg, x + ox, y + oy, dw, dh);
+}
+// Reference viewing happens ON the render pane — there is exactly ONE render.
+// overlay/blink/split/diff are layers over the canvas; "side" shows the
+// reference image ALONE in its own pane. buildComposite() is an OFFSCREEN
+// tool used only by capture-compare (bakes the tuning-record PNGs).
+function buildComposite(layout, alpha) {
+  const W = canvas.width, H = canvas.height;
+  renderFixed();
+  if (layout === 'overlay') {
+    // overlay + (when available) the residual heatmap beside it — the
+    // capture matches what the overlay view shows on screen
+    const hasDiff = !!state.diffCanvas;
+    cmp.width = hasDiff ? W * 2 + 4 : W; cmp.height = H;
+    cctx.fillStyle = '#000'; cctx.fillRect(0, 0, cmp.width, cmp.height);
+    cctx.drawImage(canvas, 0, 0, W, H);
+    if (state.refImg) { cctx.globalAlpha = alpha; drawRefInto(cctx, 0, 0, W, H); cctx.globalAlpha = 1; }
+    if (hasDiff) cctx.drawImage(state.diffCanvas, W + 4, 0, W, H);
+  } else if (layout === 'diff' && state.diffCanvas) {
+    cmp.width = state.diffCanvas.width; cmp.height = state.diffCanvas.height;
+    cctx.drawImage(state.diffCanvas, 0, 0);
+  } else { // 'side' default
+    cmp.width = W * 2 + 4; cmp.height = H;
+    cctx.fillStyle = '#000'; cctx.fillRect(0, 0, cmp.width, cmp.height);
+    cctx.drawImage(canvas, 0, 0, W, H);
+    if (state.refImg) drawRefInto(cctx, W + 4, 0, W, H);
+  }
+  return cmp;
+}
+
+function applyRefView() {
+  const mode = $('refViewSel').value;
+  const ov = $('refOverlay');
+  const alpha = +$('ovlAlpha').value;
+  $('sidePane').style.display = (mode === 'side' && state.refImg) ? '' : 'none';
+  const overlayModes = { overlay: 1, blink: 1, split: 1, diff: 1 };
+  if (!overlayModes[mode] || (!state.refImg && mode !== 'diff')) {
+    ov.style.display = 'none';
+    if (mode !== 'off' && mode !== 'side' && !state.refImg) log('pick a reference first');
+    return;
+  }
+  ov.style.display = 'block';
+  ov.style.clipPath = 'none';
+  ov.style.opacity = 1;
+  if (mode === 'overlay') { ov.src = state.refSrc; ov.style.opacity = alpha; }
+  if (mode === 'split')   { ov.src = state.refSrc; ov.style.clipPath = `inset(0 0 0 ${Math.round(alpha * 100)}%)`; }
+  if (mode === 'blink')   { ov.src = state.refSrc; ov.style.display = state.blinkA ? 'none' : 'block'; }
+  if (mode === 'diff') {
+    if (!state.diffCanvas && computeResidual() === null) { ov.style.display = 'none'; return; }
+    ov.src = state.diffCanvas.toDataURL();
+  }
+}
+setInterval(() => {
+  if ($('refViewSel').value === 'blink' && state.refImg) { state.blinkA = !state.blinkA; applyRefView(); }
+}, 700);
+
+function loadRef(url) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      state.refImg = img;
+      state.refSrc = url;
+      state.diffCanvas = null;      // stale against the new reference
+      $('refSide').src = url;
+      log(`reference loaded: ${url} (${img.width}x${img.height})`);
+      const sel = $('refSel');
+      if ([...sel.options].some(o => o.value === url)) sel.value = url;
+      applyRefView(); saveCompareState(); scheduleCompareUpdate(); resolve(img);
+    };
+    img.onerror = () => { log('reference load FAILED: ' + url); reject(new Error(url)); };
+    img.src = url;
+  });
+}
+
+// Residual: luma |diff| between render and aspect-fit reference, heatmapped,
+// with a logged mean over a normalized crop — the stall rule's scalar.
+// Accepts pre-sampled fields (m) so one readback serves diff AND profiles.
+function computeResidual(cropNorm, quiet, m) {
+  if (!state.refImg) { log('residual: no reference loaded'); return null; }
+  cropNorm = cropNorm || [0, 0, 1, 1];
+  m = m || sampleMaps();
+  if (!m.ref) return null;
+  const w = m.w, h = m.h;
+  const out = new Uint8ClampedArray(w * h * 4);
+  const [cx, cy, cw, chh] = cropNorm;
+  const x0 = Math.floor(cx * w), y0 = Math.floor(cy * h),
+        x1 = Math.ceil((cx + cw) * w), y1 = Math.ceil((cy + chh) * h);
+  let sum = 0, n = 0;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const j = y * w + x, i = j * 4;
+      const d = Math.abs(m.rend[j] - m.ref[j]);
+      if (x >= x0 && x < x1 && y >= y0 && y < y1) { sum += d; n++; }
+      const t = Math.min(1, d * 2.5); // gain for visibility
+      out[i] = 255 * t; out[i + 1] = 255 * Math.max(0, t - 0.5) * 2; out[i + 2] = 255 * (1 - t) * 0.4; out[i + 3] = 255;
+    }
+  }
+  const mean = sum / Math.max(1, n);
+  const dc = document.createElement('canvas'); dc.width = w; dc.height = h;
+  dc.getContext('2d').putImageData(new ImageData(out, w, h), 0, 0);
+  state.diffCanvas = dc;
+  if (!quiet) log(`residual mean=${mean.toFixed(4)} over crop [${cropNorm.join(', ')}]`);
+  return mean;
+}
+
+// ---------------------------------------------------------------- light profiles + diff-beside
+// Only these references are full-sky equirect galactic (same mapping as map
+// mode). Overlay/diff/profiles are geometrically valid ONLY against them.
+const FULLSKY_EQUIRECT = ['eso-brunier-panorama.jpg', 'eso-brunier-grid.jpg',
+  'eso-brunier-blur1p5deg.jpg', 'gaia-edr3-galactic-4k.png', 'allsky-2mass.jpg',
+  'gaia-void-regions-manual.png'];   // user's void-oval annotation (P6)
+function refIsFullSky() {
+  if (!state.refSrc) return false;
+  return FULLSKY_EQUIRECT.some(n => state.refSrc.endsWith('/' + n));
+}
+let warnedRef = null;   // warn once per reference, not once per live update
+function warnIfNotFullSky(what) {
+  if (state.refImg && !refIsFullSky() && warnedRef !== state.refSrc) {
+    warnedRef = state.refSrc;
+    log(`NOTE: ${what} assumes a full-sky equirect reference; ` +
+        `"${state.refSrc.split('/').pop()}" is not one (Aitoff/closeup) — shapes will be distorted`);
+  }
+}
+
+// Luma fields of the current render and the aspect-fit reference, same grid.
+// ONE readback per update, shared by profiles AND the residual heatmap, at
+// half map resolution (2.8 px/deg — plenty for both), with the reference
+// field cached (it only changes with the ref or the canvas size). Together
+// these keep a full live update ~25-35 ms, which is what makes updating
+// WHILE the slider moves affordable.
+const sampCanvas = document.createElement('canvas');
+let refLumaCache = { key: '', data: null };
+function sampleMaps() {
+  renderFixed();
+  const w = Math.min(1000, canvas.width);
+  const h = Math.round(w * canvas.height / canvas.width);
+  sampCanvas.width = w; sampCanvas.height = h;
+  const x = sampCanvas.getContext('2d');
+  const grab = (draw) => {
+    draw(x);
+    const d = x.getImageData(0, 0, w, h).data;
+    const out = new Float32Array(w * h);
+    for (let i = 0, j = 0; j < out.length; i += 4, j++)
+      out[j] = (0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]) / 255;
+    return out;
+  };
+  const rend = grab(xx => xx.drawImage(canvas, 0, 0, w, h));
+  let ref = null;
+  if (state.refImg) {
+    const key = (state.refSrc || '') + '|' + w + 'x' + h;
+    if (refLumaCache.key === key) ref = refLumaCache.data;
+    else { ref = grab(xx => drawRefInto(xx, 0, 0, w, h)); refLumaCache = { key, data: ref }; }
+  }
+  return { w, h, rend, ref };
+}
+
+// Strip-averaged luma at (lon,lat) degrees from a luma field (map convention:
+// x = w*(0.5 - lon/360) wrapped, y = h*(0.5 - lat/180)).
+function fieldLuma(f, w, h, lonDeg, latDeg) {
+  let xf = (0.5 - lonDeg / 360) % 1; if (xf < 0) xf += 1;
+  const x = Math.min(w - 1, Math.max(0, Math.round(xf * w)));
+  const y = Math.min(h - 1, Math.max(0, Math.round((0.5 - latDeg / 180) * h)));
+  return f[y * w + x];
+}
+
+// The two cross-sections: vertical (latitude sweep at ℓc, strip-averaged over
+// longitude) and horizontal (longitude sweep at bc, strip-averaged over
+// latitude). Sampled per map pixel. Returns raw display-space luma curves.
+function computeProfiles(m, opts) {
+  const { w, h, rend, ref } = m || sampleMaps();
+  // opts: per-phase graphs pass their own cut; default = the global tool's UI
+  opts = opts || { lonC: +$('profLon').value, latC: +$('profLat').value,
+                   rangeL: +$('profRangeL').value, rangeB: +$('profRangeB').value,
+                   strip: +$('profStrip').value };
+  const lonC = +opts.lonC || 0, latC = +opts.latC || 0;
+  const rangeL = Math.abs(+opts.rangeL) || 60, rangeB = Math.abs(+opts.rangeB) || 25;
+  const strip = Math.max(0.2, Math.abs(+opts.strip) || 1);
+  const stepB = 180 / h, stepL = 360 / w;
+  const mk = (n) => ({ off: new Float32Array(n), rend: new Float32Array(n),
+                       ref: ref ? new Float32Array(n) : null });
+  const nV = Math.floor(2 * rangeB / stepB) + 1;
+  const vert = mk(nV);
+  for (let i = 0; i < nV; i++) {
+    const db = -rangeB + i * stepB;
+    vert.off[i] = db;
+    let sR = 0, sF = 0, n = 0;
+    for (let dl = -strip; dl <= strip + 1e-6; dl += stepL) {
+      sR += fieldLuma(rend, w, h, lonC + dl, latC + db);
+      if (ref) sF += fieldLuma(ref, w, h, lonC + dl, latC + db);
+      n++;
+    }
+    vert.rend[i] = sR / n;
+    if (ref) vert.ref[i] = sF / n;
+  }
+  const nH = Math.floor(2 * rangeL / stepL) + 1;
+  const horiz = mk(nH);
+  for (let i = 0; i < nH; i++) {
+    const dl = -rangeL + i * stepL;
+    horiz.off[i] = dl;
+    let sR = 0, sF = 0, n = 0;
+    for (let db = -strip; db <= strip + 1e-6; db += stepB) {
+      sR += fieldLuma(rend, w, h, lonC + dl, latC + db);
+      if (ref) sF += fieldLuma(ref, w, h, lonC + dl, latC + db);
+      n++;
+    }
+    horiz.rend[i] = sR / n;
+    if (ref) horiz.ref[i] = sF / n;
+  }
+  return { vert, horiz, lonC, latC };
+}
+
+// Half-max full width (deg) of a curve around its peak; linear interpolation.
+function fwhm(off, v) {
+  let pi = 0;
+  for (let i = 1; i < v.length; i++) if (v[i] > v[pi]) pi = i;
+  const half = v[pi] / 2;
+  let lo = off[0], hi = off[off.length - 1];
+  for (let i = pi; i > 0; i--)
+    if (v[i - 1] < half) { lo = off[i - 1] + (off[i] - off[i - 1]) * (half - v[i - 1]) / (v[i] - v[i - 1]); break; }
+  for (let i = pi; i < v.length - 1; i++)
+    if (v[i + 1] < half) { hi = off[i] + (off[i + 1] - off[i]) * (v[i] - half) / (v[i] - v[i + 1]); break; }
+  return { width: hi - lo, peakOff: off[pi], peak: v[pi] };
+}
+
+function drawProfilePlot(cx, x0, y0, pw, ph, title, off, rendV, refV, norm, logY) {
+  cx.fillStyle = '#0b0d11'; cx.fillRect(x0, y0, pw, ph);
+  cx.strokeStyle = '#232936'; cx.strokeRect(x0 + 0.5, y0 + 0.5, pw - 1, ph - 1);
+  const range = Math.max(Math.abs(off[0]), Math.abs(off[off.length - 1]));
+  const nrm = (v) => {
+    let m = 0; for (const x of v) m = Math.max(m, x);
+    return m > 0 ? Array.from(v, x => x / m) : Array.from(v);
+  };
+  const curves = [];
+  curves.push({ v: norm ? nrm(rendV) : Array.from(rendV), color: '#4fd8eb', label: 'render' });
+  if (refV) curves.push({ v: norm ? nrm(refV) : Array.from(refV), color: '#ffab40', label: 'ref' });
+  const LOG_FLOOR = -2.5;
+  const yOf = (v) => {
+    if (logY) {
+      const lv = Math.max(LOG_FLOOR, Math.log10(Math.max(v, 1e-6)));
+      return y0 + ph - 14 - (lv - LOG_FLOOR) / (0 - LOG_FLOOR) * (ph - 30);
+    }
+    return y0 + ph - 14 - v * (ph - 30);
+  };
+  const xOf = (o) => x0 + 6 + (o + range) / (2 * range) * (pw - 12);
+  // degree grid — coarser as the range grows so labels never crowd
+  const gstep = range > 120 ? 45 : range > 60 ? 20 : range > 30 ? 10 : 5;
+  cx.font = '10px monospace'; cx.fillStyle = '#5a6478'; cx.strokeStyle = '#1a1f2a';
+  for (let g = -Math.floor(range / gstep) * gstep; g <= range; g += gstep) {
+    const gx = xOf(g);
+    cx.beginPath(); cx.moveTo(gx, y0 + 4); cx.lineTo(gx, y0 + ph - 14); cx.stroke();
+    cx.fillText(g + '°', gx - 8, y0 + ph - 4);
+  }
+  // zero-offset marker
+  cx.strokeStyle = '#31405f';
+  cx.beginPath(); cx.moveTo(xOf(0), y0 + 4); cx.lineTo(xOf(0), y0 + ph - 14); cx.stroke();
+  if (logY) {  // decade lines
+    cx.strokeStyle = '#1a1f2a';
+    for (let d = 0; d >= LOG_FLOOR; d--) {
+      const gy = yOf(Math.pow(10, d));
+      cx.beginPath(); cx.moveTo(x0 + 6, gy); cx.lineTo(x0 + pw - 6, gy); cx.stroke();
+      cx.fillText('1e' + d, x0 + 8, gy - 2);
+    }
+  }
+  for (const c of curves) {
+    cx.strokeStyle = c.color; cx.lineWidth = 1.4; cx.beginPath();
+    for (let i = 0; i < off.length; i++) {
+      const px = xOf(off[i]), py = yOf(c.v[i]);
+      if (i === 0) cx.moveTo(px, py); else cx.lineTo(px, py);
+    }
+    cx.stroke(); cx.lineWidth = 1;
+  }
+  cx.fillStyle = '#8a93a5'; cx.font = '12px monospace';
+  cx.fillText(title, x0 + 8, y0 + 16);
+  // FWHM readout (on the raw, un-normalized curves — norm only rescales)
+  const fR = fwhm(off, rendV);
+  let info = `render: FWHM ${fR.width.toFixed(1)}°  peak@${fR.peakOff.toFixed(1)}°`;
+  if (refV) { const fF = fwhm(off, refV); info += `   ref: FWHM ${fF.width.toFixed(1)}°  peak@${fF.peakOff.toFixed(1)}°`; }
+  cx.fillStyle = '#c7d0e0'; cx.font = '11px monospace';
+  cx.fillText(info, x0 + 8, y0 + 30);
+}
+
+function updateProfiles(m) {
+  if (!$('profChk').checked) { $('profPane').style.display = 'none'; return null; }
+  if (DBG !== '3') { log('profiles need the PANORAMA view (checkbox on) — the cross-sections are cuts through the flattened sky map'); }
+  warnIfNotFullSky('profiles');
+  const p = computeProfiles(m);
+  const pc = $('profCanvas'), cx = pc.getContext('2d');
+  const norm = $('profNorm').checked, logY = $('profLog').checked;
+  cx.fillStyle = '#0b0d11'; cx.fillRect(0, 0, pc.width, pc.height);
+  cx.fillStyle = '#8a93a5'; cx.font = '11px monospace';
+  cx.fillText(`center (ℓ ${p.lonC}°, b ${p.latC}°), strip ±${$('profStrip').value}°` +
+    (norm ? ', each curve normalized to its own peak' : ', raw display luma') +
+    (logY ? ', log scale' : ''), 8, 12);
+  const pw = Math.floor((pc.width - 8) / 2);   // two plots side by side
+  drawProfilePlot(cx, 0, 18, pw, pc.height - 18, 'VERTICAL cut: b offset (up = above plane)',
+    p.vert.off, p.vert.rend, p.vert.ref, norm, logY);
+  drawProfilePlot(cx, pw + 8, 18, pw, pc.height - 18, 'HORIZONTAL cut: ℓ offset (+ = left on map)',
+    p.horiz.off, p.horiz.rend, p.horiz.ref, norm, logY);
+  $('profPane').style.display = '';
+  return p;
+}
+
+function updateDiffBeside(quiet, m) {
+  const active = $('refViewSel').value === 'overlay' && state.refImg;
+  $('diffPane').style.display = active ? '' : 'none';
+  if (!active) return;
+  warnIfNotFullSky('the difference view');
+  if (computeResidual(null, quiet, m) !== null) {
+    // draw straight onto the pane canvas — toDataURL would PNG-encode the
+    // heatmap every update (~10-30 ms), pure waste for a live view
+    const db = $('diffBeside');
+    db.width = state.diffCanvas.width; db.height = state.diffCanvas.height;
+    db.getContext('2d').drawImage(state.diffCanvas, 0, 0);
+  }
+}
+
+// ---------------------------------------------------------------- per-phase graphs
+// Each phase file registers graphs alongside its sliders (schema in
+// harness/phases/README.md). The pane shows the SELECTED phase's graphs and
+// they update live with the sliders through the same throttled path (and the
+// same single readback) as the diff/profile tools. Types:
+//   'curve'     analytic fn of the live slider values — no render needed
+//   'histogram' display-luma distribution over a sky region, render vs ref
+//   'profile'   one strip-averaged cut through the rendered map (vs ref)
+//   'custom'    draw(ctx, w, h, helpers) — full control
+const GRAPH_DATA = {};     // graph id -> last computed numeric data (harness.graphData)
+const GRAPH_CANVAS = {};   // graph id -> its canvas
+const fmtNum = v => !isFinite(v) ? String(v)
+  : Math.abs(v) >= 100 ? v.toFixed(0) : Math.abs(v) >= 1 ? (+v.toFixed(2)).toString()
+  : (+v.toFixed(4)).toString();
+
+// generic XY line plot (curve + histogram); render = cyan, reference = orange
+function plotXY(cx, W, H, title, series, opts) {
+  opts = opts || {};
+  cx.fillStyle = '#0b0d11'; cx.fillRect(0, 0, W, H);
+  cx.strokeStyle = '#232936'; cx.strokeRect(0.5, 0.5, W - 1, H - 1);
+  let xMin = Infinity, xMax = -Infinity, yMax = 0;
+  for (const s of series) {
+    for (const v of s.x) { if (v < xMin) xMin = v; if (v > xMax) xMax = v; }
+    for (const v of s.y) if (v > yMax) yMax = v;
+  }
+  if (!isFinite(xMin) || xMax === xMin) { xMin = 0; xMax = 1; }
+  if (!(yMax > 0)) yMax = 1;
+  const logY = opts.logY, LOG_FLOOR = -4;   // decades below the peak in log mode
+  const padL = 8, padR = 8, padT = 34, padB = 18;
+  const xOf = v => padL + (v - xMin) / (xMax - xMin) * (W - padL - padR);
+  const yOf = v => {
+    if (logY) {
+      const lv = Math.max(LOG_FLOOR, Math.log10(Math.max(v / yMax, 1e-12)));
+      return H - padB - (lv - LOG_FLOOR) / (0 - LOG_FLOOR) * (H - padT - padB);
+    }
+    return H - padB - Math.max(0, v) / yMax * (H - padT - padB);
+  };
+  cx.font = '10px monospace'; cx.fillStyle = '#5a6478'; cx.strokeStyle = '#1a1f2a';
+  const xlW = opts.xLabel ? cx.measureText(opts.xLabel).width + 16 : 0;
+  for (let i = 0; i <= 5; i++) {          // x grid, 5 divisions with labels
+    const v = xMin + (xMax - xMin) * i / 5, gx = xOf(v);
+    cx.beginPath(); cx.moveTo(gx, padT - 4); cx.lineTo(gx, H - padB); cx.stroke();
+    const tx = Math.min(gx - 8, W - 34);
+    if (tx < W - padR - xlW - 26) cx.fillText(fmtNum(v), tx, H - 6);  // keep clear of the x label
+  }
+  for (const s of series) {
+    cx.strokeStyle = s.color; cx.lineWidth = 1.4; cx.beginPath();
+    for (let i = 0; i < s.x.length; i++) {
+      const px = xOf(s.x[i]), py = yOf(s.y[i]);
+      if (i === 0) cx.moveTo(px, py); else cx.lineTo(px, py);
+    }
+    cx.stroke(); cx.lineWidth = 1;
+  }
+  cx.fillStyle = '#8a93a5'; cx.font = '12px monospace';
+  cx.fillText(title, 8, 14);
+  if (opts.readout) { cx.fillStyle = '#c7d0e0'; cx.font = '11px monospace'; cx.fillText(opts.readout, 8, 28); }
+  if (opts.xLabel) {
+    cx.fillStyle = '#5a6478'; cx.font = '10px monospace';
+    cx.fillText(opts.xLabel, W - 10 - cx.measureText(opts.xLabel).width, H - 6);
+  }
+}
+function plotNote(cx, W, H, title, note) {
+  cx.fillStyle = '#0b0d11'; cx.fillRect(0, 0, W, H);
+  cx.strokeStyle = '#232936'; cx.strokeRect(0.5, 0.5, W - 1, H - 1);
+  cx.fillStyle = '#8a93a5'; cx.font = '12px monospace'; cx.fillText(title, 8, 14);
+  cx.fillStyle = '#b8837a'; cx.font = '11px monospace'; cx.fillText(note, 8, 32);
+}
+
+// Display-luma histogram over a sky region (map convention, wrap-aware in ℓ).
+// region = [lonMin, lonMax, latMin, latMax] degrees; omitted = whole map.
+function computeHistogram(m, g) {
+  const bins = Math.max(8, g.bins || 48);
+  const { w, h, rend, ref } = m;
+  const rH = new Float32Array(bins), fH = ref ? new Float32Array(bins) : null;
+  const reg = g.region;
+  let n = 0, rSum = 0, fSum = 0;
+  const span = reg ? (((reg[1] - reg[0]) % 360 + 360) % 360 || 360) : 0;
+  for (let y = 0; y < h; y++) {
+    const lat = 180 * (0.5 - (y + 0.5) / h);
+    if (reg && (lat < reg[2] || lat > reg[3])) continue;
+    for (let x = 0; x < w; x++) {
+      if (reg) {
+        const lon = 360 * (0.5 - (x + 0.5) / w);
+        if ((((lon - reg[0]) % 360 + 360) % 360) > span) continue;
+      }
+      const j = y * w + x, rv = rend[j];
+      rH[Math.min(bins - 1, Math.floor(rv * bins))]++; rSum += rv;
+      if (fH) { const fv = ref[j]; fH[Math.min(bins - 1, Math.floor(fv * bins))]++; fSum += fv; }
+      n++;
+    }
+  }
+  const xC = new Float32Array(bins);
+  for (let i = 0; i < bins; i++) xC[i] = (i + 0.5) / bins;
+  const frac = a => { const o = new Float32Array(bins); for (let i = 0; i < bins; i++) o[i] = a[i] / Math.max(1, n); return o; };
+  const p99 = a => { let c = 0; for (let i = 0; i < bins; i++) { c += a[i]; if (c >= 0.99 * n) return (i + 1) / bins; } return 1; };
+  return { x: Array.from(xC), rend: Array.from(frac(rH)), ref: fH && Array.from(frac(fH)),
+           n, rMean: rSum / Math.max(1, n), fMean: fH ? fSum / Math.max(1, n) : null,
+           rP99: p99(rH), fP99: fH ? p99(fH) : null };
+}
+
+function drawGraph(g, m) {
+  const c = GRAPH_CANVAS[g.id];
+  if (!c) return;
+  const cx = c.getContext('2d'), W = c.width, H = c.height;
+  try {
+    if (g.type === 'curve') {
+      const N = Math.max(16, g.samples || 160);
+      const [x0, x1] = g.domain || [0, 1];
+      const xs = new Array(N), ys = new Array(N);
+      for (let i = 0; i < N; i++) {
+        xs[i] = x0 + (x1 - x0) * i / (N - 1);
+        ys[i] = +g.fn(xs[i], TUNE_VALUES) || 0;
+      }
+      let refYs = null;
+      if (g.refFn) { refYs = new Array(N); for (let i = 0; i < N; i++) refYs[i] = +g.refFn(xs[i], TUNE_VALUES) || 0; }
+      const series = [{ x: xs, y: ys, color: '#4fd8eb' }];
+      if (refYs) series.push({ x: xs, y: refYs, color: '#ffab40' });
+      let pk = -Infinity, pkX = xs[0];
+      for (let i = 0; i < N; i++) if (ys[i] > pk) { pk = ys[i]; pkX = xs[i]; }
+      plotXY(cx, W, H, g.title, series,
+        { logY: g.logY, xLabel: g.xLabel, readout: `peak ${fmtNum(pk)} @ x ${fmtNum(pkX)}` });
+      GRAPH_DATA[g.id] = { x: xs, y: ys, ref: refYs };
+    } else if (g.type === 'histogram') {
+      if (!m) { plotNote(cx, W, H, g.title, 'waiting for a render sample'); return; }
+      const hist = computeHistogram(m, g);
+      const series = [{ x: hist.x, y: hist.rend, color: '#4fd8eb' }];
+      if (hist.ref) series.push({ x: hist.x, y: hist.ref, color: '#ffab40' });
+      plotXY(cx, W, H, g.title, series,
+        { logY: g.logY !== false, xLabel: 'display luma',
+          readout: `render: mean ${fmtNum(hist.rMean)} p99 ${fmtNum(hist.rP99)}`
+                 + (hist.ref ? `  ref: mean ${fmtNum(hist.fMean)} p99 ${fmtNum(hist.fP99)}` : '') });
+      GRAPH_DATA[g.id] = hist;
+    } else if (g.type === 'profile') {
+      if (!m) { plotNote(cx, W, H, g.title, 'waiting for a render sample'); return; }
+      const vertical = g.axis !== 'horizontal';
+      const p = computeProfiles(m, {
+        lonC: g.lon || 0, latC: g.lat || 0,
+        rangeL: vertical ? 1 : (g.range || 60), rangeB: vertical ? (g.range || 25) : 1,
+        strip: g.strip || 1 });
+      const cut = vertical ? p.vert : p.horiz;
+      drawProfilePlot(cx, 0, 0, W, H, g.title, cut.off, cut.rend, cut.ref,
+        g.norm !== false, !!g.logY);
+      GRAPH_DATA[g.id] = { off: Array.from(cut.off), rend: Array.from(cut.rend),
+                           ref: cut.ref && Array.from(cut.ref) };
+    } else if (g.type === 'custom') {
+      if (g.needsRender && !m) { plotNote(cx, W, H, g.title, 'waiting for a render sample'); return; }
+      g.draw(cx, W, H, { V: TUNE_VALUES, m, fieldLuma, plotXY, plotNote, computeProfiles,
+                         computeHistogram, GRAPH_DATA });
+    } else plotNote(cx, W, H, g.title || g.id, 'unknown graph type: ' + g.type);
+  } catch (e) {
+    plotNote(cx, W, H, g.title || g.id, 'graph error: ' + e.message);
+  }
+}
+
+function updateGraphsVisibility() {
+  const ph = currentPhaseDef();
+  const show = $('graphsChk').checked && TUNING_ACTIVE && ph && ph.graphs.length;
+  $('graphsPane').style.display = show ? 'flex' : 'none';
+  return !!show;
+}
+function graphsNeedRender() {
+  const ph = currentPhaseDef();
+  return !!ph && ph.graphs.some(g => g.type === 'histogram' || g.type === 'profile'
+    || (g.type === 'custom' && g.needsRender));
+}
+function buildGraphsPane() {
+  const pane = $('graphsPane');
+  pane.innerHTML = '';
+  for (const k of Object.keys(GRAPH_CANVAS)) delete GRAPH_CANVAS[k];
+  const ph = currentPhaseDef();
+  if (!ph || !ph.graphs.length || !TUNING_ACTIVE) { pane.style.display = 'none'; return; }
+  const head = document.createElement('div');
+  head.style.cssText = 'flex-basis:100%; display:flex; gap:10px; align-items:center; color:#7a86a0; font-weight:600';
+  const lbl = document.createElement('span');
+  lbl.textContent = ph.title + ' — graphs';
+  if (ph.blurb) lbl.title = ph.blurb;
+  head.appendChild(lbl);
+  const cap = document.createElement('button');
+  cap.textContent = 'capture graphs';
+  cap.title = 'bake every graph below into one PNG in harness/captures/';
+  cap.onclick = () => captureGraphs();
+  head.appendChild(cap);
+  pane.appendChild(head);
+  for (const g of ph.graphs) {
+    const card = document.createElement('div');
+    if (g.tip) card.title = g.tip;
+    const c = document.createElement('canvas');
+    c.width = g.w || 430; c.height = g.h || 190;
+    c.style.cssText = 'background:#0b0d11; border:1px solid #232936; display:block';
+    card.appendChild(c);
+    pane.appendChild(card);
+    GRAPH_CANVAS[g.id] = c;
+  }
+  updateGraphsVisibility();
+}
+function renderGraphs(m, force) {
+  // force = programmatic callers (captureGraphs, harness.updateGraphs): draw
+  // even while the pane is hidden, so captures/graphData are never stale
+  const visible = updateGraphsVisibility();
+  if (!visible && !force) return;
+  const ph = currentPhaseDef();
+  if (!ph) return;
+  for (const g of ph.graphs) drawGraph(g, m);
+}
+async function captureGraphs(name) {
+  const ph = currentPhaseDef();
+  const cs = ph ? ph.graphs.map(g => GRAPH_CANVAS[g.id]).filter(Boolean) : [];
+  if (!cs.length) { log('no graphs to capture (none registered, or tuning inactive on this src)'); return; }
+  renderGraphs(graphsNeedRender() ? sampleMaps() : null, true);
+  const perRow = 2, pad = 6, headH = 20;
+  const cw = Math.max(...cs.map(c => c.width)), chh = Math.max(...cs.map(c => c.height));
+  const rows = Math.ceil(cs.length / perRow);
+  cmp.width = Math.min(perRow, cs.length) * (cw + pad) - pad;
+  cmp.height = rows * (chh + pad) - pad + headH;
+  cctx.fillStyle = '#0b0d11'; cctx.fillRect(0, 0, cmp.width, cmp.height);
+  cctx.fillStyle = '#8a93a5'; cctx.font = '12px monospace';
+  cctx.fillText(ph.title + ' — graphs', 6, 13);
+  cs.forEach((c, i) => cctx.drawImage(c, (i % perRow) * (cw + pad), headH + Math.floor(i / perRow) * (chh + pad)));
+  return post(name || ($('capName').value + '-graphs'), cmp);
+}
+$('graphsChk').onchange = () => { if (updateGraphsVisibility()) scheduleCompareUpdate(); };
+
+// One throttled entry point for everything that must refresh after a change.
+// LIVE while dragging: the leading-edge call runs immediately (at most every
+// CMP_THROTTLE_MS), so graphs/diff move WITH the slider; a trailing call
+// (un-quieted, so the residual scalar is logged once) lands the final state.
+// ONE sampleMaps() readback feeds all updaters (diff, profiles, phase graphs).
+let cmpTimer = null, cmpBusy = false, cmpLast = 0;
+const CMP_THROTTLE_MS = 100;
+function runCompareUpdate(quiet) {
+  if (cmpBusy) return;
+  cmpBusy = true;
+  try {
+    const mode = $('refViewSel').value;
+    const needDiff = (mode === 'overlay' || mode === 'diff') && state.refImg;
+    const needProf = $('profChk').checked;
+    const needGraph = updateGraphsVisibility() && graphsNeedRender();
+    const m = (needDiff || needProf || needGraph) ? sampleMaps() : null;
+    updateDiffBeside(quiet, m);
+    // 'diff' VIEW shows the heatmap in the overlay img itself; refresh it on
+    // the trailing (final) update only — toDataURL is too costly per drag tick
+    if (!quiet && mode === 'diff' && state.refImg && computeResidual(null, true, m) !== null)
+      $('refOverlay').src = state.diffCanvas.toDataURL();
+    updateProfiles(m);
+    renderGraphs(m);
+  } finally { cmpBusy = false; cmpLast = performance.now(); }
+}
+function scheduleCompareUpdate() {
+  if (performance.now() - cmpLast >= CMP_THROTTLE_MS) runCompareUpdate(true);
+  clearTimeout(cmpTimer);
+  cmpTimer = setTimeout(() => runCompareUpdate(false), CMP_THROTTLE_MS + 50);
+}
+const CMP_FIELDS = ['profChk', 'profLon', 'profLat', 'profRangeL', 'profRangeB', 'profStrip', 'profNorm', 'profLog'];
+for (const id of CMP_FIELDS)
+  $(id).onchange = () => { saveCompareState(); scheduleCompareUpdate(); };
+$('profCapBtn').onclick = () => {
+  if (updateProfiles()) post($('capName').value + '-profiles', $('profCanvas'));
+};
+
+// The comparison setup (reference, view mode, profile settings) survives page
+// reloads — the stage/debug dropdowns and shader live-reload all navigate, and
+// losing the overlay + graphs on every stage switch made the tools feel dead.
+function saveCompareState() {
+  const o = { ref: state.refSrc || '', view: $('refViewSel').value, alpha: $('ovlAlpha').value };
+  for (const id of CMP_FIELDS) { const el = $(id); o[id] = (el.type === 'checkbox') ? el.checked : el.value; }
+  localStorage.setItem('mw-cmp', JSON.stringify(o));
+}
+async function restoreCompareState() {
+  let o = null;
+  try { o = JSON.parse(localStorage.getItem('mw-cmp') || 'null'); } catch (e) { /* corrupt: ignore */ }
+  if (!o) return;
+  await refListReady;   // so the ref dropdown can reflect the restored choice
+  for (const id of CMP_FIELDS) {
+    const el = $(id);
+    if (o[id] === undefined) continue;
+    if (el.type === 'checkbox') el.checked = o[id]; else el.value = o[id];
+  }
+  if (o.alpha !== undefined) $('ovlAlpha').value = o.alpha;
+  if (o.view) $('refViewSel').value = o.view;
+  if (o.ref) { try { await loadRef(o.ref); } catch (e) { /* file may be gone */ } }
+  applyRefView();
+  scheduleCompareUpdate();
+}
+
+// ---------------------------------------------------------------- perf measurement
+// Method: repeat-pass amplification — K full-pipeline draws per batch, forced sync
+// via a 1px readPixels; ms = batchTime / K, min over batches. Immune to vsync.
+function forceSync() {
+  const px = new Uint8Array(4);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+}
+// setTimeout, not rAF: rAF never fires in hidden/backgrounded tabs and would hang measure()
+const nextFrame = () => new Promise(r => setTimeout(r, 0));
+async function measure() {
+  if (state.measuring) return null;
+  state.measuring = true;
+  const savedW = canvas.width, savedH = canvas.height;
+  const savedEn = ['enA', 'enB', 'enC', 'enD'].map(id => $(id).checked);
+  setSize(1920, 1080);
+  const t = +$('timeIn').value, mouse = currentMouse();
+  const configs = [['all on', null], ['A off', 'enA'], ['B off', 'enB'], ['C off', 'enC'], ['D off', 'enD']];
+  const results = [];
+  try {
+    for (const [label, offId] of configs) {
+      ['enA', 'enB', 'enC', 'enD'].forEach((id, i) => { $(id).checked = savedEn[i]; });
+      if (offId) $(offId).checked = false;
+      for (let i = 0; i < 5; i++) renderPipeline(t, 0, mouse); // warmup
+      forceSync();
+      // calibrate K for ~150ms batches
+      let t0 = performance.now();
+      for (let i = 0; i < 10; i++) renderPipeline(t, 0, mouse);
+      forceSync();
+      const est = (performance.now() - t0) / 10;
+      const K = Math.max(5, Math.min(2000, Math.round(150 / Math.max(0.01, est))));
+      const times = [];
+      // fully synchronous: hidden tabs clamp setTimeout to ~1/min under Chrome's
+      // intensive throttling, so any await here can stall the run for minutes
+      for (let b = 0; b < 5; b++) {
+        t0 = performance.now();
+        for (let k = 0; k < K; k++) renderPipeline(t, 0, mouse);
+        forceSync();
+        times.push((performance.now() - t0) / K);
+      }
+      results.push({ label, ms: Math.min(...times), K });
+      log(`measure ${label}: ${Math.min(...times).toFixed(3)} ms (K=${K})`);
+    }
+  } finally {
+    ['enA', 'enB', 'enC', 'enD'].forEach((id, i) => { $(id).checked = savedEn[i]; });
+    setSize(savedW, savedH);
+    state.measuring = false;
+  }
+  const base = results[0].ms;
+  const lines = [`GPU: ${GPU}`, `method: repeat-pass amplification @1920x1080, min of 5 batches, sync=1px readPixels`];
+  for (const r of results)
+    lines.push(`${r.label.padEnd(8)} ${r.ms.toFixed(3)} ms` + (r.label === 'all on' ? '' : `  (delta ${(base - r.ms).toFixed(3)} ms)`));
+  const table = lines.join('\n');
+  log('MEASURE RESULT:\n' + table);
+  return { results, table, gpu: GPU };
+}
+
+// ---------------------------------------------------------------- tuning panel
+// Sliders bound to the guarded Common constants (live uniforms). Values persist
+// across stage-switch reloads via localStorage; "export values" writes a
+// #define block to harness/tuned-values.txt for baking back into Common.glsl.
+function initTuning(commonSrc) {
+  for (const t of TUNE_REGISTRY) {
+    const m = commonSrc.match(new RegExp('#define\\s+' + t.name + '\\s+(-?[0-9.]+(?:[eE][-+]?[0-9]+)?)'));
+    if (m) TUNE_DEFAULTS[t.name] = parseFloat(m[1]);
+    else {
+      // slider declared before its constant exists in Common.glsl (a phase
+      // file can land first) — fall back to scratch, then the range floor
+      TUNE_DEFAULTS[t.name] = (t.scratch !== undefined) ? t.scratch
+                            : (t.min !== undefined ? t.min : 0);
+      log(`tuning: no #define ${t.name} in Common.glsl — default ${TUNE_DEFAULTS[t.name]} (slider is inert until the shader uses it)`);
+    }
+    TUNE_VALUES[t.name] = TUNE_DEFAULTS[t.name];
+  }
+  try {
+    // 'mw3-tune' — v3 namespace; v2's saved values ('mw-tune') stay orphaned
+    const saved = JSON.parse(localStorage.getItem('mw3-tune') || '{}');
+    let n = 0;
+    for (const t of TUNE_REGISTRY)
+      if (saved[t.name] !== undefined && saved[t.name] !== TUNE_DEFAULTS[t.name]) {
+        TUNE_VALUES[t.name] = saved[t.name]; n++;
+      }
+    if (n) log(`tuning: restored ${n} saved value(s) from this browser (reset all to discard)`);
+  } catch (e) { /* corrupt storage: ignore */ }
+  buildTunePanel();
+}
+function saveTuning() {
+  // MERGE into what's stored: keys belonging to phases that aren't currently
+  // loaded (broken phase file, earlier ?phase= view) must survive untouched —
+  // a full replace would silently wipe the user's tuned values for them
+  let stored = {};
+  try { stored = JSON.parse(localStorage.getItem('mw3-tune') || '{}') || {}; } catch (e) { /* corrupt: rebuild */ }
+  for (const t of TUNE_REGISTRY) {
+    if (TUNE_VALUES[t.name] !== TUNE_DEFAULTS[t.name]) stored[t.name] = TUNE_VALUES[t.name];
+    else delete stored[t.name];
+  }
+  localStorage.setItem('mw3-tune', JSON.stringify(stored));
+}
+function tuningDiffText(header) {
+  const changed = TUNE_REGISTRY.filter(t => TUNE_VALUES[t.name] !== TUNE_DEFAULTS[t.name]);
+  const lines = [header, changed.length ? '// values differing from Common.glsl defaults:' : '// no changes vs defaults'];
+  for (const t of changed)
+    lines.push(`#define ${t.name.padEnd(28)} ${TUNE_VALUES[t.name]}   // was ${TUNE_DEFAULTS[t.name]} (${t.label})`);
+  return lines.join('\n') + '\n';
+}
+// Every change is recorded (debounced) to harness/tuned-values-live.txt so the
+// current slider state is always shareable/readable without pressing export.
+let tuneWriteTimer = null;
+function autoRecordTuning() {
+  if (NOREC) return;
+  clearTimeout(tuneWriteTimer);
+  tuneWriteTimer = setTimeout(() => {
+    tuneWriteTimer = null;
+    fetch('/tune', { method: 'POST', body: JSON.stringify({
+      name: 'tuned-values-live.txt',
+      text: tuningDiffText(`// live tuning record — ${new Date().toISOString()}`) }) }).catch(() => {});
+  }, 800);
+}
+// navigation (stage/phase switch, live reload) would kill a pending debounce
+// and leave tuned-values-live.txt stale vs the restored state — flush it
+window.addEventListener('pagehide', () => {
+  if (NOREC || !tuneWriteTimer) return;
+  clearTimeout(tuneWriteTimer); tuneWriteTimer = null;
+  navigator.sendBeacon('/tune', JSON.stringify({ name: 'tuned-values-live.txt',
+    text: tuningDiffText(`// live tuning record — ${new Date().toISOString()}`) }));
+});
+// Overshoot drag: while a slider is held, moving the pointer past either end
+// of its track keeps changing the value at the track's per-pixel rate. Inside
+// the track the native slider handles the drag (its oninput fires as usual);
+// once the value is pinned at an end, native events stop and these take over.
+let panelDrag = null;
+window.addEventListener('pointermove', e => {
+  if (!panelDrag || !(e.buttons & 1)) return;
+  const { rng, t, setVal } = panelDrag;
+  const r = rng.getBoundingClientRect();
+  if (e.clientX >= r.left && e.clientX <= r.right) return;  // in-track: native
+  const rate = (t.max - t.min) / Math.max(1, r.width);
+  let v = (e.clientX > r.right) ? t.max + (e.clientX - r.right) * rate
+                                : t.min - (r.left - e.clientX) * rate;
+  v = Math.round(v / t.step) * t.step;
+  const dec = (String(t.step).split('.')[1] || '').length;
+  setVal(+v.toFixed(dec));
+});
+window.addEventListener('pointerup', () => { panelDrag = null; });
+window.addEventListener('pointercancel', () => { panelDrag = null; });
+
+// After any bulk change to TUNE_VALUES (phase buttons, global buttons, API):
+function afterBulkTune(msg) {
+  saveTuning(); autoRecordTuning(); buildTunePanel();
+  if (!state.playing && !state.measuring) renderFixed();
+  if (!state.measuring) scheduleCompareUpdate();
+  if (msg) log('tuning: ' + msg);
+}
+
+// ---- snapshots (2026-07-12, user request) ----------------------------------
+// Named save/restore of ALL slider values — save before an experiment, load
+// to roll back. Browser copy in localStorage 'mw3-snapshots' (feeds the
+// dropdown); a durable FULL-value disk copy also lands in
+// harness/snapshot-<name>.txt via the existing /tune endpoint (manual
+// recovery / sharing; deleting a snapshot keeps the disk file).
+function loadSnapshots() {
+  try { return JSON.parse(localStorage.getItem('mw3-snapshots') || '{}') || {}; }
+  catch (e) { return {}; }
+}
+function storeSnapshots(s) { localStorage.setItem('mw3-snapshots', JSON.stringify(s)); }
+function snapshotSave(name) {
+  name = (name || '').trim();
+  if (!name) { log('snapshot: type a name first'); return; }
+  const snaps = loadSnapshots();
+  snaps[name] = { when: new Date().toISOString(), values: { ...TUNE_VALUES } };
+  storeSnapshots(snaps);
+  const lines = [`// tuning snapshot "${name}" — ${snaps[name].when} — FULL values (not a diff)`];
+  for (const t of TUNE_REGISTRY)
+    lines.push(`#define ${t.name.padEnd(28)} ${TUNE_VALUES[t.name]}`);
+  fetch('/tune', { method: 'POST', body: JSON.stringify({
+    name: `snapshot-${name}.txt`, text: lines.join('\n') + '\n' }) })
+    .then(r => r.json())
+    .then(j => log(`snapshot "${name}" saved` + (j.ok ? ` (+ disk copy ${j.path})` : ' (disk copy FAILED)')))
+    .catch(() => log(`snapshot "${name}" saved to this browser (disk copy failed)`));
+  rebuildSnapshotBar();
+}
+function snapshotRestore(name) {
+  const s = loadSnapshots()[name];
+  if (!s) { log('snapshot: unknown "' + name + '"'); return; }
+  let n = 0, skipped = 0;
+  for (const [k, v] of Object.entries(s.values))
+    if (k in TUNE_VALUES && isFinite(+v)) { TUNE_VALUES[k] = +v; n++; } else skipped++;
+  afterBulkTune(`snapshot "${name}" restored — ${n} values` +
+    (skipped ? ` (${skipped} from retired sliders skipped)` : ''));
+}
+function snapshotDelete(name) {
+  const s = loadSnapshots();
+  delete s[name];
+  storeSnapshots(s);
+  rebuildSnapshotBar();
+  log(`snapshot "${name}" deleted from this browser (harness/snapshot-${name}.txt kept if it exists)`);
+}
+// Disk snapshots (harness/snapshot-*.txt, listed by /snapshots) appear in
+// the dropdown as "📄 name" — they load in any browser, so snapshots made
+// elsewhere (another machine, Claude's instrumented tab) are importable.
+async function snapshotRestoreDiskFile(fname) {
+  let text;
+  try { text = await fetch('/harness/' + encodeURIComponent(fname)).then(r => { if (!r.ok) throw 0; return r.text(); }); }
+  catch (e) { log('disk snapshot unreadable: ' + fname); return; }
+  let n = 0, skipped = 0;
+  for (const m of text.matchAll(/^#define\s+(\w+)\s+(-?[0-9.eE+-]+)\s*$/gm)) {
+    if (m[1] in TUNE_VALUES && isFinite(+m[2])) { TUNE_VALUES[m[1]] = +m[2]; n++; }
+    else skipped++;
+  }
+  if (!n) { log(`disk snapshot ${fname}: no usable values found`); return; }
+  afterBulkTune(`disk snapshot ${fname} loaded — ${n} values` +
+    (skipped ? ` (${skipped} unknown/retired skipped)` : ''));
+}
+let snapshotBarEl = null, snapNameDraft = '';
+function buildSnapshotBar() {
+  const bar = document.createElement('div');
+  bar.style.cssText = 'display:flex; gap:4px; align-items:center; flex-wrap:wrap; padding-bottom:6px; border-bottom:1px solid #232936';
+  const lab = document.createElement('span');
+  lab.textContent = 'snapshots';
+  lab.style.cssText = 'color:#7a86a0; font-weight:600; flex-basis:100%';
+  lab.title = 'Named copies of ALL slider values. Save one before trying something risky; load it to roll back. Kept in this browser + a full-value disk copy in harness/snapshot-<name>.txt.';
+  const inp = document.createElement('input');
+  inp.type = 'text'; inp.placeholder = 'name'; inp.style.width = '96px';
+  inp.value = snapNameDraft;
+  inp.oninput = () => { snapNameDraft = inp.value; };
+  const saveB = document.createElement('button');
+  saveB.textContent = 'save';
+  saveB.title = 'save every current slider value under this name';
+  saveB.onclick = () => snapshotSave(inp.value);
+  const sel = document.createElement('select');
+  sel.style.maxWidth = '118px';
+  const snaps = loadSnapshots();
+  const names = Object.keys(snaps).sort((a, b) => (snaps[b].when || '').localeCompare(snaps[a].when || ''));
+  if (!names.length) {
+    const o = document.createElement('option'); o.value = ''; o.textContent = '— none —'; sel.appendChild(o);
+  }
+  for (const n of names) {
+    const o = document.createElement('option');
+    o.value = n;
+    o.textContent = `${n} (${(snaps[n].when || '').substr(11, 5)})`;
+    sel.appendChild(o);
+  }
+  // merge in disk snapshots (files are the cross-browser copies)
+  fetch('/snapshots').then(r => r.json()).then(files => {
+    for (const f of files) {
+      const o = document.createElement('option');
+      o.value = 'disk:' + f;
+      o.textContent = '📄 ' + f.replace(/^snapshot-/, '').replace(/\.txt$/, '');
+      o.title = 'disk file harness/' + f + ' — loads in any browser';
+      sel.appendChild(o);
+    }
+    if (!names.length && files.length && sel.options[0].value === '') sel.remove(0);
+  }).catch(() => {});
+  const loadB = document.createElement('button');
+  loadB.textContent = 'load';
+  loadB.title = 'restore every value from the selected snapshot';
+  loadB.onclick = () => {
+    if (!sel.value) return;
+    if (sel.value.startsWith('disk:')) snapshotRestoreDiskFile(sel.value.slice(5));
+    else snapshotRestore(sel.value);
+  };
+  const delB = document.createElement('button');
+  delB.textContent = '×';
+  delB.title = 'forget the selected snapshot (disk copies/files always stay)';
+  delB.onclick = () => {
+    if (!sel.value) return;
+    if (sel.value.startsWith('disk:')) log('disk snapshots are files — delete harness/' + sel.value.slice(5) + ' manually if you really want it gone');
+    else snapshotDelete(sel.value);
+  };
+  for (const e of [lab, inp, saveB, sel, loadB, delB]) bar.appendChild(e);
+  return bar;
+}
+function rebuildSnapshotBar() {
+  if (snapshotBarEl && snapshotBarEl.parentNode) {
+    const nb = buildSnapshotBar();
+    snapshotBarEl.parentNode.replaceChild(nb, snapshotBarEl);
+    snapshotBarEl = nb;
+  }
+}
+function buildSliderRow(t) {
+  const row = document.createElement('div');
+  row.style.cssText = 'display:flex; gap:5px; align-items:center';
+  const lab = document.createElement('span');
+  lab.textContent = t.label;
+  lab.style.cssText = 'width:110px; color:#98a2b8; white-space:nowrap; overflow:hidden';
+  if (t.tip) { row.title = t.tip; lab.style.cursor = 'help'; lab.style.borderBottom = '1px dotted #3b4a6b'; }
+  const rng = document.createElement('input');
+  rng.type = 'range'; rng.min = t.min; rng.max = t.max; rng.step = t.step;
+  rng.value = TUNE_VALUES[t.name];
+  rng.style.width = '110px';
+  const num = document.createElement('input');
+  num.type = 'number'; num.step = t.step;   // no min/max: the box takes ANY number
+  num.value = TUNE_VALUES[t.name];
+  num.style.width = '62px';
+  const mark = () => {
+    const changed = TUNE_VALUES[t.name] !== TUNE_DEFAULTS[t.name];
+    lab.style.color = changed ? '#ffd479' : '#98a2b8';
+  };
+  const setVal = v => {
+    v = +v;
+    if (!isFinite(v)) return;
+    // VALUES are never clamped — the slider range is a convenience, not a
+    // wall. The track thumb pins at its end while the number keeps going.
+    TUNE_VALUES[t.name] = v;
+    rng.value = v; num.value = v;
+    mark(); saveTuning(); autoRecordTuning();
+    if (!state.playing && !state.measuring) renderFixed();
+    // graphs/diff refresh even while the play loop runs — the updaters
+    // re-render a fixed frame themselves before sampling the canvas
+    if (!state.measuring) scheduleCompareUpdate();
+  };
+  rng.oninput = () => setVal(rng.value);
+  num.onchange = () => setVal(num.value);
+  // drag PAST either end of the track: value keeps moving at the same
+  // per-pixel rate (window-level handlers below do the math)
+  rng.addEventListener('pointerdown', () => { panelDrag = { rng, t, setVal }; });
+  const rst = document.createElement('button');
+  rst.textContent = '↺';
+  rst.title = 'reset to file default (' + TUNE_DEFAULTS[t.name] + ')';
+  rst.style.cssText = 'padding:0 5px; line-height:1.2';
+  rst.onclick = () => setVal(TUNE_DEFAULTS[t.name]);
+  mark();
+  row.appendChild(lab); row.appendChild(rng); row.appendChild(num); row.appendChild(rst);
+  return row;
+}
+// One collapsible box per phase, phases ≤ the selected one (later phases are
+// compiled out of the shader, so their sliders would be dead weight). The
+// selected phase starts open; sliders appear in DECLARATION order — the
+// developmental tuning order. SECTIONS inside a phase are collapsible too
+// (big slider families like the P6 ovals); their open state persists in
+// localStorage because the panel rebuilds on every phase/layer switch.
+let SEC_OPEN = {};
+try { SEC_OPEN = JSON.parse(localStorage.getItem('mw3-secopen') || '{}') || {}; }
+catch (e) { SEC_OPEN = {}; }
+const saveSecOpen = () => {
+  try { localStorage.setItem('mw3-secopen', JSON.stringify(SEC_OPEN)); } catch (e) { /* full/blocked: non-fatal */ }
+};
+function buildTunePanel() {
+  const panel = $('tunePanel');
+  panel.innerHTML = '';
+  if (TUNE_REGISTRY.length) {
+    snapshotBarEl = buildSnapshotBar();
+    panel.appendChild(snapshotBarEl);
+  }
+  const eff = effPhase();
+  const cur = currentPhaseDef();
+  // disabled layers' sliders are compiled out — dead sliders don't get a box
+  const visible = PHASES.filter(ph => ph.id <= eff && ph.sliders.length
+                                      && !PHASE_OFF.has(ph.id));
+  for (const ph of visible) {
+    const det = document.createElement('details');
+    det.open = cur ? (ph.id === cur.id) : true;
+    det.style.cssText = 'min-width:250px';
+    const sum = document.createElement('summary');
+    sum.style.cssText = 'color:#7a86a0; font-weight:600; margin-bottom:2px; cursor:pointer';
+    sum.textContent = ph.title;
+    if (ph.blurb) sum.title = ph.blurb;
+    const mkBtn = (txt, tip, fn) => {
+      const b = document.createElement('button');
+      b.textContent = txt; b.title = tip;
+      b.style.cssText = 'margin-left:6px; padding:0 6px; font-size:11px';
+      b.onclick = e => { e.preventDefault(); e.stopPropagation(); fn(); };
+      sum.appendChild(b);
+    };
+    mkBtn('scratch', 'THIS PHASE only: from-scratch baseline (birth knobs at 0) — then tune top to bottom', () => {
+      for (const t of ph.sliders)
+        TUNE_VALUES[t.name] = (t.scratch !== undefined) ? t.scratch : TUNE_DEFAULTS[t.name];
+      afterBulkTune(`phase ${ph.id} set to its from-scratch baseline`);
+    });
+    mkBtn('defaults', 'THIS PHASE only: restore Common.glsl file defaults', () => {
+      for (const t of ph.sliders) TUNE_VALUES[t.name] = TUNE_DEFAULTS[t.name];
+      afterBulkTune(`phase ${ph.id} restored to file defaults`);
+    });
+    det.appendChild(sum);
+    let lastSection = null;
+    let secBox = null;   // current section <details>; rows go here when set
+    for (const t of ph.sliders) {
+      // hidden tunables: live uniforms with no panel row (e.g. debug-view
+      // selectors driven by the topbar debug dropdown)
+      if (t.hidden) continue;
+      if (t.section && t.section !== lastSection) {
+        lastSection = t.section;
+        const secName = t.section;
+        const secSliders = ph.sliders.filter(s => s.section === secName && !s.hidden);
+        const secKey = ph.id + '|' + secName;
+        // per-section const: the toggle listener must close over THIS box,
+        // not the loop variable (which moves on to later sections)
+        const thisBox = document.createElement('details');
+        secBox = thisBox;
+        // remembered state wins; otherwise big families start collapsed
+        thisBox.open = (secKey in SEC_OPEN) ? !!SEC_OPEN[secKey]
+                                            : secSliders.length <= 12;
+        thisBox.style.cssText = 'margin:2px 0; padding-left:6px';
+        const sh = document.createElement('summary');
+        sh.style.cssText = 'color:#5f6a82; font-weight:600; margin:4px 0 1px; cursor:pointer';
+        sh.textContent = `${secName} (${secSliders.length})`;
+        // per-section tooltip (registerPhase's sectionTips map — what this
+        // group of sliders is FOR, in plain language)
+        if (ph.sectionTips && ph.sectionTips[secName]) sh.title = ph.sectionTips[secName];
+        const mkSecBtn = (txt, tip, fn) => {
+          const b = document.createElement('button');
+          b.textContent = txt; b.title = tip;
+          b.style.cssText = 'margin-left:4px; padding:0 4px; font-size:10px; line-height:1.4';
+          b.onclick = e => { e.preventDefault(); e.stopPropagation(); fn(); };
+          sh.appendChild(b);
+        };
+        mkSecBtn('scratch', `THIS SECTION only (${secSliders.length} sliders): from-scratch baseline`, () => {
+          for (const s of secSliders)
+            TUNE_VALUES[s.name] = (s.scratch !== undefined) ? s.scratch : TUNE_DEFAULTS[s.name];
+          afterBulkTune(`section "${secName}" set to its from-scratch baseline`);
+        });
+        mkSecBtn('defaults', `THIS SECTION only (${secSliders.length} sliders): restore Common.glsl file defaults`, () => {
+          for (const s of secSliders) TUNE_VALUES[s.name] = TUNE_DEFAULTS[s.name];
+          afterBulkTune(`section "${secName}" restored to file defaults`);
+        });
+        thisBox.appendChild(sh);
+        thisBox.addEventListener('toggle', () => {
+          SEC_OPEN[secKey] = thisBox.open;
+          saveSecOpen();
+        });
+        det.appendChild(thisBox);
+      }
+      (secBox || det).appendChild(buildSliderRow(t));
+    }
+    panel.appendChild(det);
+  }
+  if (!visible.length) {
+    const note = document.createElement('div');
+    note.style.cssText = 'color:#5f6a82';
+    note.textContent = 'no phase sliders yet — phases register them in harness/phases/*.js (see its README)';
+    panel.appendChild(note);
+  }
+  panel.style.display = ($('tuneChk').checked && TUNING_ACTIVE) ? 'flex' : 'none';
+}
+$('tuneChk').onchange = () => {
+  $('tunePanel').style.display = ($('tuneChk').checked && TUNING_ACTIVE) ? 'flex' : 'none';
+};
+$('tuneResetBtn').onclick = () => {
+  // reset via saveTuning's merge — removeItem would also wipe saved values
+  // belonging to phases that aren't loaded right now
+  for (const t of TUNE_REGISTRY) TUNE_VALUES[t.name] = TUNE_DEFAULTS[t.name];
+  afterBulkTune('all values reset to Common.glsl defaults');
+};
+$('tuneScratchBtn').onclick = () => {
+  // build-up baseline across EVERY visible phase; per-phase scratch buttons
+  // (in each phase box header) do the same for one phase only
+  for (const t of TUNE_REGISTRY)
+    TUNE_VALUES[t.name] = (t.scratch !== undefined) ? t.scratch : TUNE_DEFAULTS[t.name];
+  afterBulkTune('FROM-SCRATCH baseline applied — tune each phase box top to bottom; '
+    + 'the first slider births its object ("reset all" returns to file defaults)');
+};
+$('tuneExportBtn').onclick = async () => {
+  const text = tuningDiffText(`// harness-tuned values — ${new Date().toISOString()}`);
+  log('TUNED VALUES:\n' + text);
+  try { await navigator.clipboard.writeText(text); } catch (e) { /* clipboard may be blocked */ }
+  const r = await fetch('/tune', { method: 'POST', body: JSON.stringify({ text }) }).then(x => x.json());
+  log(r.ok ? `exported to ${r.path} (also on clipboard + log above)` : 'export FAILED: ' + r.error);
+};
+
+// ---------------------------------------------------------------- live reload
+let lastMtimes = null;
+setInterval(async () => {
+  if (state.measuring) return;
+  try {
+    const r = await fetch('/mtimes');
+    const txt = await r.text();
+    if (lastMtimes !== null && txt !== lastMtimes) { log('shader files changed — reloading'); location.reload(); }
+    lastMtimes = txt;
+  } catch (e) { /* server briefly unavailable; ignore */ }
+}, 1500);
+
+// ---------------------------------------------------------------- UI wiring
+$('playBtn').onclick = () => { state.playing = !state.playing; state.lastNow = 0; $('playBtn').textContent = state.playing ? 'pause' : 'play'; };
+$('fixedBtn').onclick = () => { state.playing = false; $('playBtn').textContent = 'play'; renderFixed(); scheduleCompareUpdate(); };
+$('sizeSel').onchange = () => { const [w, h] = $('sizeSel').value.split('x').map(Number); setSize(w, h); renderFixed(); scheduleCompareUpdate(); };
+for (const id of ['enA', 'enB', 'enC', 'enD'])
+  $(id).onchange = () => { if (!state.playing && !state.measuring) renderFixed(); scheduleCompareUpdate(); };
+$('capBtn').onclick = () => post($('capName').value, grabFrame(800));
+$('capFullBtn').onclick = () => post($('capName').value + '-full', grabFrame(null));
+$('capCropBtn').onclick = () => post($('capName').value + '-crop', grabCrop(+$('cx').value, +$('cy').value, +$('cw').value, +$('ch').value));
+$('refSel').onchange = () => { if ($('refSel').value) loadRef($('refSel').value); };
+async function populateRefList() {
+  try {
+    const listing = await fetch('/refs').then(r => r.json());
+    const sel = $('refSel');
+    for (const sub of ['references', 'captures']) {
+      if (!listing[sub] || !listing[sub].length) continue;
+      const grp = document.createElement('optgroup');
+      grp.label = sub;
+      for (const name of listing[sub]) {
+        const o = document.createElement('option');
+        o.value = `/harness/${sub}/${name}`;
+        o.textContent = name;
+        grp.appendChild(o);
+      }
+      sel.appendChild(grp);
+    }
+  } catch (e) { log('reference list unavailable: ' + e); }
+}
+const refListReady = populateRefList();
+$('refViewSel').onchange = () => {
+  state.blinkA = true;
+  if ($('refViewSel').value !== 'off' && $('refViewSel').value !== 'side' && DBG !== '3')
+    log('note: reference layers only align geometrically in the PANORAMA view (checkbox on) — a perspective camera cannot line up with a flattened panorama');
+  if ($('refViewSel').value === 'diff') state.diffCanvas = null; // recompute fresh
+  applyRefView();
+  saveCompareState();
+  scheduleCompareUpdate();
+};
+$('ovlAlpha').oninput = () => { applyRefView(); saveCompareState(); };
+$('capCmpBtn').onclick = () => post($('capName').value + '-compare',
+  buildComposite($('refViewSel').value === 'overlay' ? 'overlay' : 'side', +$('ovlAlpha').value));
+$('measureBtn').onclick = () => measure();
+
+// ---------------------------------------------------------------- programmatic API (Claude drives via preview_eval)
+window.harness = {
+  state, renderFixed, setSize, loadRef, measure, computeResidual,
+  profileData: computeProfiles,          // (m?, opts?) raw curves (off/rend/ref arrays)
+  profiles: () => { $('profChk').checked = true; return updateProfiles(); },
+  captureProfiles: name => { if (updateProfiles()) return post(name || ($('capName').value + '-profiles'), $('profCanvas')); },
+  snap: name => post(name, grabFrame(800)),
+  snapFull: name => post(name, grabFrame(null)),
+  snapCrop: (name, x, y, w, h) => post(name, grabCrop(x, y, w, h)),
+  snapCompare: (name, layout, alpha) =>
+    post(name, buildComposite(layout || 'side', alpha === undefined ? 0.55 : alpha)),
+  setLayout: l => { $('refViewSel').value = l; applyRefView(); },
+  setTime: t => { $('timeIn').value = t; },
+  setMouse: (x, y, z, w) => { $('mx').value = x; $('my').value = y; $('mz').value = z; $('mw').value = w; },
+  pause: () => { state.playing = false; $('playBtn').textContent = 'play'; },
+  // ---- per-phase tuning + graphs ----
+  phases: () => PHASES.map(p => ({ id: p.id, title: p.title, blurb: p.blurb,
+    sliders: p.sliders.map(t => t.name), graphs: p.graphs.map(g => g.id) })),
+  getTune: name => TUNE_VALUES[name],
+  setTune: (name, v) => {                // programmatic slider move (calibration loops)
+    if (!(name in TUNE_VALUES)) { log('setTune: unknown slider ' + name); return; }
+    TUNE_VALUES[name] = +v;
+    afterBulkTune();
+  },
+  // Full-field residual vs the SHARE target (share×max(ref−floor,0)) over
+  // |lat| ≤ latMax, plus the mean render level in the 44–55° floor zone.
+  // ONE readback; the honest scalar for gate calibration loops (thin cuts
+  // under-constrain — a flat blanket can satisfy them).
+  targetResidual: (share, floorSub, latMax) => {
+    const m = sampleMaps();
+    if (!m.ref) return null;
+    const { w, h, rend, ref } = m;
+    let s = 0, n = 0, fs = 0, fn = 0;
+    for (let y = 0; y < h; y++) {
+      const lat = Math.abs(180 * (0.5 - (y + 0.5) / h));
+      const inBand = lat <= latMax, inFloor = lat >= 44 && lat <= 55;
+      if (!inBand && !inFloor) continue;
+      for (let x = 0; x < w; x++) {
+        const j = y * w + x;
+        if (inBand) { s += Math.abs(rend[j] - share * Math.max(ref[j] - floorSub, 0)); n++; }
+        if (inFloor) { fs += rend[j]; fn++; }
+      }
+    }
+    return { band: s / Math.max(1, n), floor: fs / Math.max(1, fn) };
+  },
+  updateGraphs: () => renderGraphs(graphsNeedRender() ? sampleMaps() : null, true),
+  graphData: id => GRAPH_DATA[id],       // last computed numbers for one graph
+  captureGraphs,                         // bake the phase's graphs to one PNG
+  snapshotSave, snapshotRestore, snapshotDelete,   // named value sets
+  snapshots: () => loadSnapshots(),
+};
+
+// ---------------------------------------------------------------- boot
+(async function init() {
+  if (location.protocol === 'file:') {
+    fail('this page was opened directly from disk — the shader files load over HTTP. Run harness\\run.bat instead (it starts serve.py and opens the page).');
+    return;
+  }
+  // Map view (the default for root) is full-sky equirect: use the 2:1 canvas so
+  // panorama references overlay pixel-perfect.
+  if (DBG === '3') { $('sizeSel').value = '2000x1000'; setSize(2000, 1000); }
+  else setSize(960, 540);
+  log(`src=${SRC}`);
+  await loadPhaseFiles();  // registry must exist before uniforms are injected
+  populatePhaseSel();
+  populateLayerRow();
+  // prime the live-reload baseline BEFORE fetching the shaders: otherwise the
+  // baseline is the first poll (~1.5 s in) and an edit landing in that window
+  // is silently absorbed, leaving a stale page with no recovery reload
+  try { lastMtimes = await (await fetch('/mtimes')).text(); } catch (e) { /* server hiccup: poll will seed */ }
+  const sources = await fetchSources().catch(e => { fail('source load: ' + e.message); return null; });
+  if (!sources) return;
+  if (TUNING_ACTIVE) {
+    initTuning(sources.common);
+    // the live record mirrors the most recently loaded tab: a reload
+    // re-asserts this browser's restored values on disk (self-heals the
+    // file if another tab overwrote it)
+    autoRecordTuning();
+  }
+  else { $('tunePanel').style.display = 'none'; }
+  buildGraphsPane();
+  if (buildPrograms(sources)) log('all passes compiled and linked OK');
+  renderFixed();
+  restoreCompareState();   // reference + view + profile setup survive reloads
+  scheduleCompareUpdate(); // first graph draw even with no saved compare state
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
